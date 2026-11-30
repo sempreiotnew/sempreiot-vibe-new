@@ -4,7 +4,9 @@ _2026-10-28. Planning only: no code exists for anything below. Authority: below 
 blueprint; this file records the decisions taken in the planning sessions of 2026-10-28, what is
 deliberately deferred, the phases, and the list of decisions still owed by the product owner.
 Sibling briefs: `phase2-leaf-brief.md`, `phase3-ota-brief.md`. The reference registers the rows
-(`docs/sempreiot-system-reference.md` §3.5 rows 5.10–5.13, §3.2 row 2.9)._
+(`docs/sempreiot-system-reference.md` §3.5 rows 5.10–5.14, §3.2 row 2.9).
+**Updated 2026-11-30:** §9 — outputs only react, user-set sensor limits, user-made Ações, the
+configuration screens (mockup), the delivery slices and OTA; still planning only._
 
 ---
 
@@ -94,7 +96,9 @@ Name: **Causa e efeito** (the industry term; inspectors ask for the cause-and-ef
    *(Recommended; owed by the product owner — §6 D1.)*
 4. **Each effect unit holds its own expanded cause list** (MACs), pushed by the board whenever a rule
    or a zone changes (`SET_LINKS`, new COMMAND). A siren reacts to an overheard alarm from a linked
-   unit with the board dead; the unit never needs to understand zones.
+   unit with the board dead; the unit never needs to understand zones. *(Superseded 2026-11-30,
+   §9.11: with the board dead **every** siren sounds on **every** alarm — the §14.1 floor; the list is
+   the fast path while the board is alive.)*
 5. **Rules are evaluated by the board that owns the effects; causes may be remote.** "Alarm in block 2
    sounds block 1" is a rule stored on board 1 whose cause is *(central 2, zona Portões)*. Board 2 never
    commands block 1's sirens; it only forwards its alarm events (unit MAC + zone id) to anyone paired
@@ -264,6 +268,17 @@ Order: A → B → C. C and B are independent in code and may be swapped if a si
   against purchased editions before the compliance review (reference §4).
 - **R5 — Rules referencing retired / forgotten units** (§2.3 item 9) must be visible on the tablet and
   on the phone; never dropped by a sync.
+- **R6 — Delivery with the Central dead** (found 2026-11-30). An ALARM travels **up** the tree
+  (unicast) and stops at the root; nothing in the protocol made a mains unit on another branch
+  "overhear" it, so with the board dead most sirens would never hear most alarms. Fix in §9.11 (the
+  root reflects every ALARM down the tree). Depends on the v3.14 `HELD` behaviour (the tree stays
+  whole when the Central is off), **written but not yet run on units**. First thing proved in slice 2.
+- **R7 — Alarm → siren time.** Alarm up to the Central, `SOUND` down with retries, or the reflected
+  alarm: seconds, unmeasured. The standards set a maximum (to look up with R8). Measured on the real
+  bench mesh in slice 2, from the farthest unit.
+- **R8 — The certification standard is unknown** (phase 5 brief O1). User-edited rules, conditions
+  (SE), user actions, delays and the outage behaviour are all bounded by it (EN 54-2 / UL 864 and
+  the sounder standards). Answer before slices 3–4 are coded.
 
 ## 8. Deliberately not done in this phase
 
@@ -272,3 +287,262 @@ Order: A → B → C. C and B are independent in code and may be swapped if a si
 - Runtime family choice by the power pin (§2.1 item 4): rejected.
 - An uplink (STA / Ethernet / 4G) on the board: not needed by any item above; the board stays AP-only.
 - Delays, double knock, day/night: later rows of Causa e efeito.
+
+---
+
+## 9. Planning session 2026-11-30 — outputs, sensor limits, Ações, the configuration screens
+
+_Planning only: no code, no protocol text yet. **Decided** = the product owner said it; **adopted** =
+recommended in the session and not contradicted, to confirm before the protocol revision (§9.7).
+Mockup: the Design canvas "Configuração do sistema" (claude.ai artifact
+`NEs9pDzyPFZatAZdYLrpSG`, private to the product owner): boards 1 Zonas, 2 O que acontece, 2b Matriz,
+2c Ações, 3 Limites dos sensores._
+
+### 9.1 Decided by the product owner
+
+1. **Everything works offline — never forget it.** The full path is tablet → Central (USB) → units
+   (mesh). Zones, rules, Ações and limits are stored and executed on the Central and, where a unit
+   must act with the Central dead, on the unit. A remote edit from a phone is an extra: refused with
+   a message when the Central is offline, never queued, never required.
+2. **Only output devices react to an event** (sirens now; the I/O module, its relays and doors later).
+   Detectors, push-button stations and sensors are causes only.
+3. **Start with sirens.** The I/O module and doors come when their device definitions exist
+   (catalogue `0x0203` `SIOT-IO-01` is identity only).
+4. **No buzzer or siren hardware yet.** Slices 2–3 (§9.5) are bench-tested by *seeing* the effect,
+   not hearing it: the tablet shows which outputs the Central commanded and each one's own ACK
+   (✓ Central, ✓✓ unit), and the unit reports that it is sounding. Optional on a devkit: the sounder
+   output wired to a plain LED or read with a meter — never the status RGB LED (one LED language,
+   CLAUDE.md).
+5. **Users set minimum and maximum temperature and humidity** themselves, per zone and per device.
+6. **Users create their own actions** ("labels with behaviours"), §9.3.
+7. **A self-service configuration area on the tablet** (the "dash"), §9.4.
+8. **Every image reaches the units by OTA** (§9.6).
+
+### 9.2 Adopted — zones, limits, confirmations
+
+1. **Multiple zones per unit: not needed.** A unit keeps one zone (D4). An output that reacts to
+   several zones gets several rules ("alarme na Zona A → sirene do corredor", "alarme na Zona B →
+   sirene do corredor") — the many-to-many lives in the rules, as on a classic panel's
+   cause-and-effect matrix. Real multi-membership would change the board's device record, the
+   `DEVICE_TABLE` frame and the app schema; only if a case appears that rules cannot cover.
+2. **The fire heat alarm stays fixed and locked**: 57 °C and 8 °C in 60 s (phase 5 brief §4.2–4.3),
+   on every detector, shown with a lock on the Limites screen. User limits **only add** warnings,
+   they never relax or disable the fire alarm. Caps: maximum ≤ 55 °C (above it the fire alarm
+   already acts), humidity maximum ≤ 95 % (above it `SENSOR_WET` already acts).
+3. **A user limit is not a fire alarm.** Crossing it raises a new event, "Fora do limite"
+   (temperature or humidity, high or low), of severity **ALERT** (`0x02`, not latched, protocol
+   §7.1). What it triggers is chosen in the rules (a cold room must not evacuate the building).
+   This changes phase 5 brief §3.2 item 4 for user limits only; the fire thresholds stay in the
+   firmware.
+4. **Limits are stored and checked on the unit.** The Central keeps the table (per zone, per device
+   override), pushes each unit its effective limits, and keeps the copy so a replacement tablet
+   recovers them. A unit checks them on every reading, Central dead or not; a battery unit gets
+   them and checks them on its 60 s wake.
+5. **Every screen shows the configuration as the Central confirmed it**, never as typed: "Enviando à
+   Central…" → "✓ Confirmado pela Central"; for limits a second step for the units ("bateria recebe
+   ao acordar, até 60 s").
+6. **The real 3D models** (`DeviceModelAvatar`, `assets/models/`) draw the units on these screens,
+   not generic icons.
+7. **Doors, when they come:** the lock wired fail-safe (opens when power is cut — firmware alone
+   cannot guarantee it); unlocked until `RESET`, never relocked by `SILENCE`; only mains units drive
+   doors; "unlocked" on the map only from the unit's ACK (and a door-contact input if the hardware
+   has one). The `RELAY` action (`ACTION 2`, §14.3) is already reserved.
+
+### 9.3 Adopted — Ações (user-made actions)
+
+1. **An action is a name for something the device already knows how to do**, built from fixed
+   pieces. Users cannot invent a new behaviour: the siren plays only the patterns its firmware knows.
+2. **Built-in, locked, never deleted:** "Tocar evacuação" (temporal-3, until `RESET`) and "Alerta
+   contínuo". **The evacuation pattern is reserved to fire**: a user-made action cannot use it
+   (NFPA 72 / ISO 8201 temporal-3, EN 54-3 — verify editions, R4).
+3. **User-made:** name ≤ 32 + device kind (sirene now; saída do módulo I/O later) + sound (alerta
+   contínuo · bipe curto) + duration (até o RESET · 10 s · 30 s · 2 min · 5 min). Later, with the
+   compliance review: delay before sounding, relay modes (travar / destravar, pulso).
+4. **Stored on the Central** as a third table beside zones and endereçamentos (id behind a name,
+   paged to the tablet, revision counter); a rule's `ACTION` names an action id. The Central
+   translates the action into `SOUND MODE ‖ DURATION_S` (§7.6 `0x06`), so **a user-made action needs
+   no node firmware change**.
+5. Deleting an action is refused while a rule uses it (like a label in use). `SILENCE` and `RESET`
+   stop any action, always.
+
+### 9.4 The configuration screens (tablet, Nível 4)
+
+One area, **Configuração do sistema**, four tabs; the header always says whether the Central is
+connected and that the internet is not needed. No dialogs on the central (inline panels only).
+
+| Tab | What the user does |
+|---|---|
+| **Zonas** | create / rename zones; tick the units of a zone (a unit in another zone moves); filter Todos / Detectores / Saídas; pick on the map; "sem zona" warning (they stay under the floor; the report flags them) |
+| **O que acontece** | rules as sentences: QUANDO *[alarme de incêndio · fora do limite · botão de emergência]* em *[zona · qualquer lugar · um dispositivo]* → ENTÃO *[saídas: zona or unit — only output devices are offered]* → *[ação]*; on/off per rule; "Testar sem som" (IDENTIFY blink); templates; "Salvar na Central"; the safety floor explained on screen. **Matriz** view: rows = causes (one per rule, with its status), columns = outputs (+ the future doors column), each cell says what happens (Evacuação / Alerta / a user action; dashed = not on the Central yet; grey = rule off), a tap opens the rule; a bottom row counts the rules per output and flags an output no rule triggers; export to the report (PDF) |
+| **Ações** | the built-in actions (locked) and the user's own, §9.3; "Usada em" lists the rules |
+| **Limites dos sensores** | per zone a default, per device an override ("limites próprios" / "voltar ao padrão"); temperature and humidity min/max with −/+ and on/off; the locked fire row; the last hour's chart with the limit lines |
+
+### 9.5 Delivery slices (replaces the order of §5 B)
+
+Each slice: protocol text → firmware + host tests → app → bench, and works on its own. Drawing the
+screens first is the mockup; coding the screens before the firmware is not done — they would show
+confirmations that do not exist, and the firmware's limits shape them.
+
+| # | Slice | Firmware | App | Bench exit |
+|---|---|---|---|---|
+| 0 | Plan | — | mockup final | §9.7 answered; protocol revision written |
+| 1 | Sensor limits | node + leaf store and check min/max, "Fora do limite" ALERT; the Central keeps the table and pushes it | Limites tab, limit lines on the chart, events | internet off: set 25 °C on the tablet, warm the sensor by hand → the warning on the tablet; a battery unit takes the limit on its next wake |
+| 2 | Siren + floor + outage | **first** the root's alarm reflector (§9.11) and the outage floor; then `siot_siren`: `SOUND`, `SILENCE`, `RESET`; LED language + app mirror | the siren on the map, the real test | **Central unplugged → a detector on another branch alarms → every siren reacts**, time recorded from the farthest unit (R6, R7); with the Central: any alarm → the siren is commanded and ACKs (seen on the tablet, §9.1 item 4) |
+| 3 | Rules + matrix | the rules engine on the Central, `SET_LINKS` | O que acontece (sentences, Matriz, editor, test without sound), templates, audit | §5 B exit, seen rather than heard |
+| 4 | Ações | the Central only (action table, translation into `SOUND`) | Ações tab | a user action is commanded with its pattern and duration |
+| 5 | Online | — | the mirror carries rules, Ações and limits; an Administrador edits from a phone (`{id}/cmd/{user}`) | a phone edits a rule, the tablet shows who; Central offline → refused |
+| later | I/O module + doors | needs the hardware definition | the doors column comes alive | — |
+
+Slice 1 follows the HDC2080 work directly. Slices 2–3 need a siren PCB only for sound.
+
+### 9.6 OTA for every slice
+
+- Order: the Central first, then mains units, then battery units (a newer tablet on an older Central
+  is the known failure, §4 bench order).
+- Every slice keeps old and new working together: an older unit ignores the new commands and the
+  tablet says "firmware antiga", never fails silently.
+- Battery units update only at ≥ 60 % on a wake; slice 1's limits need them updated.
+- Watch the 1.75 MB image cap before slice 2 (siren + rules code).
+- Keep the OTA path itself tested on every slice: an image that breaks OTA is a cable fix.
+
+### 9.7 Still owed by the product owner
+
+| # | Question | Recommendation |
+|---|---|---|
+| E1 | Confirm §9.2 and §9.3 as adopted | yes |
+| E2 | Does a "Fora do limite" warning clear by itself when the reading is back inside the limits (with a hysteresis), or is it held until RESET? | clears by itself, with a hysteresis (e.g. 1 °C / 3 %), every crossing in the event history |
+| E3 | Doors: with no rules or the Central dead, do **all** doors unlock on **any** alarm? | decide with the I/O module (security vs. life safety) |
+| E4 | Doors: a door unit that lost the Central — unlock or keep its state? | same |
+| E5 | Doors: what relocks — only `RESET`, or also a timer? | only `RESET` |
+| E6 | I/O hardware: how many relays, and a door-contact input for feedback? | needed before slice "later" |
+| E7 | With the Central dead nobody can send `SILENCE`: how is a sounding siren stopped? | a long press on the siren's own button silences that siren (never clears an alarm); everything else waits for the Central — §9.11 item 6 |
+
+Protocol additions to write in the revision (to-do list, not layouts): the "Fora do limite" event
+codes; a board → unit command carrying the unit's limits; the board ↔ tablet limit table
+(set / delete / get / paged table); the action table (set / delete / get / paged table) and the
+`ACTION` byte naming an action id; **a cause-event field in the RULE record** (which event of the
+cause fires the rule: fire alarm · fora do limite · botão de emergência; §14.3 today assumes ALARM
+only) — §9.8; **capability bits in `NAME_ANNOUNCE` and the `DEVICE_TABLE` entry** — §9.9; the
+mirror messages for rules, Ações and limits.
+
+### 9.8 Device-to-device links — part of Causa e efeito, not of zones (decided 2026-11-30)
+
+1. **A link is a rule whose sides name one device** (§14.3 `KIND 1`): "alarme em Detector — garagem →
+   Sirene — garagem". A zone is only a group and triggers nothing by itself; the rules trigger, and
+   either side may be one device, a zone, or everything.
+2. **A linked output reacts by itself** the moment the alarm of a device in its own cause list
+   reaches it (`SET_LINKS`, §14.5; the alarm reaches every mains unit through the root's reflector,
+   §9.11) — without waiting for the Central's `SOUND`, and without internet. **With the Central dead
+   the links do not narrow anything: every siren sounds on every alarm (§9.11, the §14.1 floor).**
+3. **Only output devices react; causes never chain** (decided by the product owner: outputs only).
+   An output is never a cause, so no loop (sirene A → sirene B → sirene A) can exist. The one future
+   exception is an I/O module *input* (a door contact, a wired button), which is a cause like a
+   detector.
+4. **Changing this later is contained, not a redesign**, provided the revision carries the
+   cause-event field (above): the restriction lives in the tablet's editor and the Central's
+   validation, not in the stored format. Lifting it means: the output reports "I started" as an event
+   (it must report that anyway for the ✓✓ on the map), the Central also evaluates rules on that
+   event, a loop check refuses a rule that closes a cycle, and the editor offers outputs as causes.
+   No migration, no change to the siren's firmware if it already reports that it is sounding.
+5. **Screens (mockup):** the EM picker offers "Um dispositivo…" (a list with the real 3D models);
+   a **Mapa** view (tap a detector → the outputs it triggers light up with the action and rule;
+   tap a siren → the detectors that trigger it); a **Vínculos** section on the Dispositivo screen
+   ("Este dispositivo aciona →" / "← É acionada por", how — by zone or direct — and which rule).
+   **Vínculos is a section of the existing Dispositivo screen (`DeviceSettingsScreen`), not a new
+   screen.** It is reached the way that screen is today — Dispositivos → tap the unit; Rede → tap
+   the unit → popover → "Abrir dispositivo" — plus a "Vínculos ›" on each unit of the Zonas tab and
+   "Abrir dispositivo · Vínculos" on the Mapa view. The popover may carry one line ("aciona 2
+   sirenes") with the same link.
+
+### 9.10 Conditions — SE (adopted 2026-11-30, asked by the product owner)
+
+1. **A rule reads QUANDO … em … SE … → ENTÃO …** The SE part is optional; with more than one
+   condition all must hold (E). No OU: an "or" is two rules.
+2. **Condition types, v1:** *Horário* (between two times, optionally seg–sex / sáb–dom — the Central
+   has the time from `TIME_SYNC` and its RTC) and *Leitura de um sensor* (a unit's temperature above /
+   below a value). Later, with the compliance review: *Confirmação por 2 detectores* (double knock,
+   with the standard's maximum time) and day / night modes.
+3. **No condition can stop a fire evacuation.** For a fire-alarm cause the editor offers no Horário
+   or Leitura (only the future double knock, standard-bound); conditions are for "Fora do limite",
+   the emergency button and the user's own actions. Example in the mockup: "Fora do limite em Sala de
+   servidores **SE entre 18:00 e 08:00** → aviso".
+4. **Conditions are evaluated by the Central only.** A unit's own cause list (`SET_LINKS`) carries no
+   conditions, so **a conditioned rule is left out of the units' lists** and acts only through the
+   Central's `SOUND` (otherwise the fast path would fire it with its condition false). With the
+   Central dead the floor applies (§9.11): every siren sounds on every fire alarm, conditions or not —
+   the safe side, stated on the screen. The Matriz and the Mapa mark a conditioned link "· SE".
+5. **Protocol:** the RULE record (§14.3) needs room for its conditions (a count and a small
+   condition record: type, operands) — added to the revision's to-do list with the cause-event field.
+
+### 9.11 A Central outage — the system keeps evacuating (decided 2026-11-30)
+
+**Decided by the product owner: §14.1 wins.** With the Central (board) unreachable, **every unit with
+a sounder sounds on every authenticated fire ALARM that reaches it** — zones, rules, links,
+conditions and Ações do not narrow anything. A dead Central is itself a fault; evacuating everyone is
+the safe side and does not depend on the lists being right. Protocol §14.5 ("a siren reacts to an
+overheard alarm from a linked unit with the board dead") is to be aligned with §14.1 in the revision.
+
+1. **Where everything lives, and what an outage takes away:**
+
+   | Where | Holds | If it is lost |
+   |---|---|---|
+   | Tablet (database) | a copy of everything, to show and edit | nothing changes: the Central runs on |
+   | Central (board, NVS) | the master: zones, rules, Ações, limits, conditions | the units fall back to the floor (below) |
+   | Each output unit (NVS) | its cause list: which units' alarms trigger it, with which action — zones expanded to MACs, **unconditioned rules only** (§9.10 item 4) | the floor still applies (it needs no list) |
+   | Each sensor unit (NVS) | its own min / max limits | — (it checks itself) |
+
+2. **The alarm must reach every mains unit — the root reflects it (fixes R6).** Today an ALARM goes up
+   the tree to the root and on to the Central; a siren on another branch never sees it. The root
+   **re-broadcasts every authenticated ALARM down the whole tree**, with the downlink flood that
+   already exists (the board's commands: broadcast to the children, each unit dedupes and
+   re-broadcasts to its own — `link_mesh_node.c` "SAFD", Mesh-Lite 1.0.2
+   `esp_mesh_lite_send_broadcast_msg_to_child`), deduped by `(SRC_MAC, DEV_SEQ)`. A battery
+   detector's alarm enters at its parent and travels up like any other, so it is reflected too.
+3. **Always on, not only during an outage.** The reflector runs with the Central alive as well: the
+   path the bad day needs is then exercised every day. While the Central is alive a siren acts on a
+   reflected alarm only if the sender is in its cause list (the fast path); the Central's `SOUND` is the
+   second path and carries what the lists cannot (conditions, Ações with a duration).
+4. **How a siren knows the Central is gone:** the root's `HELD` flag (v3.14, `PATH_ADVERT`: "the
+   central is off and the tree is whole") reaches it within seconds, or no board HEARTBEAT for 3
+   intervals (45 s, §9.3), whichever comes first. From then on: the floor. When the Central comes
+   back, the floor ends and the Central's own state (latched alarms, `SOUND`) takes over.
+5. **The floor covers fire ALARMs only** (severity 3). A "Fora do limite" ALERT or a user action sounds
+   nothing while the Central is dead; the unit keeps it and reports it when the path is back.
+6. **Stopping a siren with the Central dead (E7):** nobody can send `SILENCE`. Proposed: a long press on
+   the siren's own button silences that siren only (it never clears an alarm; a **new** alarm sounds it
+   again); everything else waits for the Central. To confirm with R8.
+7. **If the tree itself breaks** (the root dies with the Central, or a branch is cut): Mesh-Lite
+   re-forms on the fixed channel; if the bench shows units isolated for long, a neighbour-to-neighbour
+   ESP-NOW alarm flood is added (ESP-NOW is already in every mains unit). Not designed until the bench
+   asks for it.
+8. **Bench proof, first in slice 2 (§9.5):** unplug the Central → trigger a detector on another branch →
+   every siren reacts; record the time from the farthest unit (R7). Then the same with the root
+   unplugged too (item 7). Then plug the Central back: the latched alarm is there and `SILENCE` /
+   `RESET` work.
+9. **On the screens:** the safety-floor note says "com a Central fora do ar, toda sirene toca em
+   qualquer alarme de incêndio"; Vínculos and the Mapa do not promise that a link narrows anything
+   during an outage.
+
+### 9.9 Capabilities live in `tools/pinmap/pinmap.yaml` (decided 2026-11-30)
+
+1. **Two kinds of information, two homes.** What a product *can do* is a factory fact per product →
+   `pinmap.yaml`, next to `pins:`. What a site *wants it to do* (zones, rules, Ações, limits) is
+   installation data → stored on the Central, edited from the tablet, never in a repository file.
+2. **Per product in `pinmap.yaml`:** `outputs` (e.g. `sounder` with the patterns it supports by
+   name — `evacuation`, `alert`, `beep`; later `relay` with a count and `latch` / `pulse`),
+   `inputs` (later: `door_contact`, wired button) and `sensors` (`smoke`, `temperature`,
+   `humidity`). The patterns' timings stay in the firmware's code (`siot_siren`); the YAML only says
+   which ones a product has.
+3. **Generated, never hand-copied:** the C table every image already gets (`gen_board_def.py`), and a
+   Dart table for the app (as `tool/blender/model_factory.py` does for the 3D models), so the screens
+   only offer what a device can do (only sounders as siren outputs, only relays for "destravar",
+   only units with a temperature sensor on Limites). `firmware/ci/check.sh` fails when a generated
+   file is older than the YAML.
+4. **Each unit announces its own capabilities** (bits in `NAME_ANNOUNCE`, kept in the Central's
+   device table and passed to the tablet in `DEVICE_TABLE`), taken from its own generated table. A new
+   product then works with an older Central and an older tablet (OTA reaches units in any order), and
+   the Central no longer needs its own copy of the catalogue to know "this unit has a sounder" (§14.6
+   step 3). The product list stops drifting between reference §2.1, `pinmap.yaml`, the app's
+   `safr_product.dart` and the 3D `models.json`.
+5. The file keeps its name for now (renaming touches the build and the docs); `products.yaml` only if
+   it starts to mislead.

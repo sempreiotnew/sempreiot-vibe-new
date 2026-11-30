@@ -145,7 +145,10 @@ temperature reading while on. **Not used in this phase** (§12).
 2. **No heat pre-alarm** (`HEAT_RISING` ALERT) in the first version.
 3. **`HUMIDITY` is added to the HEARTBEAT**, otherwise the device screen and the chart have no
    humidity while everything is normal (today it travels in EVENT only).
-4. **Thresholds are fixed in the firmware**, not settable from the central.
+4. **Thresholds are fixed in the firmware**, not settable from the central. *(2026-11-30: still true
+   for the fire thresholds — 57 °C and the rate of rise stay fixed and locked. On top of them the
+   user will set min / max temperature and humidity per zone and per device, raising a separate
+   "Fora do limite" ALERT, never a fire alarm: phase 4 brief §9.2, reference row 5.13, slice 1.)*
 5. **The rise amount is not put on the wire.** A rate-of-rise alarm shows "subida rápida" and the
    current reading, not "subiu 9 °C".
 
@@ -354,6 +357,22 @@ Every user sees all of it; nothing is behind the installer PIN.
 - No LED change: a heat alarm is the existing red through `siot_ui_led` events; no new colour.
 - Installer texts name the types as Central / Dispositivo AC / Dispositivo Bateria.
 
+### 8.5 Remote viewers (MQTT) — the lag, and what live readings would cost (2026-11-30, not built)
+
+- **Why the phone is behind the tablet.** The unit samples every 1 s and sends its latest reading in
+  each HEARTBEAT, every 15 s; the tablet stores every one. The phone gets `temp` / `hum` / `tempAt`
+  only inside the `state` snapshot, which a heartbeat-only change refreshes at most every 30 s
+  (`CentralMirrorPublisher.softRefresh`, `docs/cloud/central-mirror.md` §4.1). So the phone sees
+  about every other reading, 0–30 s older than the tablet's. The pills that matter (`rising`,
+  `alarmCode`, `wet`) and the alarm list are published at once — only the plain number lags.
+- **Live readings (recommended now, app only, ~half a day):** add temperature and humidity to the
+  HEARTBEAT tick that `frames` already carries to watching phones (≈ 10 bytes per tick). No extra
+  MQTT message, no AWS policy change; the phone shows each reading when the tablet does.
+- **Chart history on the phone (later, after the sensor is validated):** a request / answer topic
+  like `ota/history` (1 h ≈ 3 KB, 24 h ≈ 60–70 KB per unit, one message each) — cost negligible
+  (≈ 14 billed messages for 24 h), but it needs an IoT policy change (a script for the user, run
+  before the app build). Without it, a phone can only chart what it saw while the screen was open.
+
 ## 9. Development at 3.3 V, product at 1.8 V
 
 Registers, timings, formulas and thresholds are identical at both voltages. The app, the protocol,
@@ -490,7 +509,8 @@ there; what the final board does is decided by which option the designer takes.
 ## 12. Not in this phase
 
 The ADPD188BI smoke sensor; the heater; humidity-compensated smoke readings; dew-point calculation;
-thresholds per installation; a heat pre-alarm.
+thresholds per installation (user min / max limits are planned as their own slice — phase 4 brief
+§9.5 slice 1); a heat pre-alarm.
 
 ## 13. Open risks
 
