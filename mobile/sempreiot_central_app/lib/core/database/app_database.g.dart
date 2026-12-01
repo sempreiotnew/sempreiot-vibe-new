@@ -997,6 +997,19 @@ class $MeshDevicesTable extends MeshDevices
       type: DriftSqlType.int,
       requiredDuringInsert: false,
       defaultValue: const Constant(0));
+  static const VerificationMeta _capsMeta = const VerificationMeta('caps');
+  @override
+  late final GeneratedColumn<int> caps = GeneratedColumn<int>(
+      'caps', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _limitWarningsMeta =
+      const VerificationMeta('limitWarnings');
+  @override
+  late final GeneratedColumn<int> limitWarnings = GeneratedColumn<int>(
+      'limit_warnings', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
   static const VerificationMeta _boardStateMeta =
       const VerificationMeta('boardState');
   @override
@@ -1066,6 +1079,8 @@ class $MeshDevicesTable extends MeshDevices
         alarmCode,
         alarmTempTenths,
         sensorWet,
+        caps,
+        limitWarnings,
         boardState,
         boardFlags,
         tableSyncedAt,
@@ -1210,6 +1225,16 @@ class $MeshDevicesTable extends MeshDevices
       context.handle(_sensorWetMeta,
           sensorWet.isAcceptableOrUnknown(data['sensor_wet']!, _sensorWetMeta));
     }
+    if (data.containsKey('caps')) {
+      context.handle(
+          _capsMeta, caps.isAcceptableOrUnknown(data['caps']!, _capsMeta));
+    }
+    if (data.containsKey('limit_warnings')) {
+      context.handle(
+          _limitWarningsMeta,
+          limitWarnings.isAcceptableOrUnknown(
+              data['limit_warnings']!, _limitWarningsMeta));
+    }
     if (data.containsKey('board_state')) {
       context.handle(
           _boardStateMeta,
@@ -1305,6 +1330,10 @@ class $MeshDevicesTable extends MeshDevices
           .read(DriftSqlType.int, data['${effectivePrefix}alarm_temp_tenths']),
       sensorWet: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}sensor_wet'])!,
+      caps: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}caps']),
+      limitWarnings: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}limit_warnings'])!,
       boardState: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}board_state']),
       boardFlags: attachedDatabase.typeMapping
@@ -1353,6 +1382,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
   final int? alarmCode;
   final int? alarmTempTenths;
   final int sensorWet;
+  final int? caps;
+  final int limitWarnings;
   final int? boardState;
   final int boardFlags;
   final DateTime? tableSyncedAt;
@@ -1385,6 +1416,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       this.alarmCode,
       this.alarmTempTenths,
       required this.sensorWet,
+      this.caps,
+      required this.limitWarnings,
       this.boardState,
       required this.boardFlags,
       this.tableSyncedAt,
@@ -1443,6 +1476,10 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       map['alarm_temp_tenths'] = Variable<int>(alarmTempTenths);
     }
     map['sensor_wet'] = Variable<int>(sensorWet);
+    if (!nullToAbsent || caps != null) {
+      map['caps'] = Variable<int>(caps);
+    }
+    map['limit_warnings'] = Variable<int>(limitWarnings);
     if (!nullToAbsent || boardState != null) {
       map['board_state'] = Variable<int>(boardState);
     }
@@ -1512,6 +1549,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
           ? const Value.absent()
           : Value(alarmTempTenths),
       sensorWet: Value(sensorWet),
+      caps: caps == null && nullToAbsent ? const Value.absent() : Value(caps),
+      limitWarnings: Value(limitWarnings),
       boardState: boardState == null && nullToAbsent
           ? const Value.absent()
           : Value(boardState),
@@ -1561,6 +1600,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       alarmCode: serializer.fromJson<int?>(json['alarmCode']),
       alarmTempTenths: serializer.fromJson<int?>(json['alarmTempTenths']),
       sensorWet: serializer.fromJson<int>(json['sensorWet']),
+      caps: serializer.fromJson<int?>(json['caps']),
+      limitWarnings: serializer.fromJson<int>(json['limitWarnings']),
       boardState: serializer.fromJson<int?>(json['boardState']),
       boardFlags: serializer.fromJson<int>(json['boardFlags']),
       tableSyncedAt: serializer.fromJson<DateTime?>(json['tableSyncedAt']),
@@ -1598,6 +1639,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       'alarmCode': serializer.toJson<int?>(alarmCode),
       'alarmTempTenths': serializer.toJson<int?>(alarmTempTenths),
       'sensorWet': serializer.toJson<int>(sensorWet),
+      'caps': serializer.toJson<int?>(caps),
+      'limitWarnings': serializer.toJson<int>(limitWarnings),
       'boardState': serializer.toJson<int?>(boardState),
       'boardFlags': serializer.toJson<int>(boardFlags),
       'tableSyncedAt': serializer.toJson<DateTime?>(tableSyncedAt),
@@ -1633,6 +1676,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
           Value<int?> alarmCode = const Value.absent(),
           Value<int?> alarmTempTenths = const Value.absent(),
           int? sensorWet,
+          Value<int?> caps = const Value.absent(),
+          int? limitWarnings,
           Value<int?> boardState = const Value.absent(),
           int? boardFlags,
           Value<DateTime?> tableSyncedAt = const Value.absent(),
@@ -1671,6 +1716,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
             ? alarmTempTenths.value
             : this.alarmTempTenths,
         sensorWet: sensorWet ?? this.sensorWet,
+        caps: caps.present ? caps.value : this.caps,
+        limitWarnings: limitWarnings ?? this.limitWarnings,
         boardState: boardState.present ? boardState.value : this.boardState,
         boardFlags: boardFlags ?? this.boardFlags,
         tableSyncedAt:
@@ -1726,6 +1773,10 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
           ? data.alarmTempTenths.value
           : this.alarmTempTenths,
       sensorWet: data.sensorWet.present ? data.sensorWet.value : this.sensorWet,
+      caps: data.caps.present ? data.caps.value : this.caps,
+      limitWarnings: data.limitWarnings.present
+          ? data.limitWarnings.value
+          : this.limitWarnings,
       boardState:
           data.boardState.present ? data.boardState.value : this.boardState,
       boardFlags:
@@ -1770,6 +1821,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
           ..write('alarmCode: $alarmCode, ')
           ..write('alarmTempTenths: $alarmTempTenths, ')
           ..write('sensorWet: $sensorWet, ')
+          ..write('caps: $caps, ')
+          ..write('limitWarnings: $limitWarnings, ')
           ..write('boardState: $boardState, ')
           ..write('boardFlags: $boardFlags, ')
           ..write('tableSyncedAt: $tableSyncedAt, ')
@@ -1807,6 +1860,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
         alarmCode,
         alarmTempTenths,
         sensorWet,
+        caps,
+        limitWarnings,
         boardState,
         boardFlags,
         tableSyncedAt,
@@ -1843,6 +1898,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
           other.alarmCode == this.alarmCode &&
           other.alarmTempTenths == this.alarmTempTenths &&
           other.sensorWet == this.sensorWet &&
+          other.caps == this.caps &&
+          other.limitWarnings == this.limitWarnings &&
           other.boardState == this.boardState &&
           other.boardFlags == this.boardFlags &&
           other.tableSyncedAt == this.tableSyncedAt &&
@@ -1877,6 +1934,8 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
   final Value<int?> alarmCode;
   final Value<int?> alarmTempTenths;
   final Value<int> sensorWet;
+  final Value<int?> caps;
+  final Value<int> limitWarnings;
   final Value<int?> boardState;
   final Value<int> boardFlags;
   final Value<DateTime?> tableSyncedAt;
@@ -1910,6 +1969,8 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
     this.alarmCode = const Value.absent(),
     this.alarmTempTenths = const Value.absent(),
     this.sensorWet = const Value.absent(),
+    this.caps = const Value.absent(),
+    this.limitWarnings = const Value.absent(),
     this.boardState = const Value.absent(),
     this.boardFlags = const Value.absent(),
     this.tableSyncedAt = const Value.absent(),
@@ -1944,6 +2005,8 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
     this.alarmCode = const Value.absent(),
     this.alarmTempTenths = const Value.absent(),
     this.sensorWet = const Value.absent(),
+    this.caps = const Value.absent(),
+    this.limitWarnings = const Value.absent(),
     this.boardState = const Value.absent(),
     this.boardFlags = const Value.absent(),
     this.tableSyncedAt = const Value.absent(),
@@ -1980,6 +2043,8 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
     Expression<int>? alarmCode,
     Expression<int>? alarmTempTenths,
     Expression<int>? sensorWet,
+    Expression<int>? caps,
+    Expression<int>? limitWarnings,
     Expression<int>? boardState,
     Expression<int>? boardFlags,
     Expression<DateTime>? tableSyncedAt,
@@ -2014,6 +2079,8 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
       if (alarmCode != null) 'alarm_code': alarmCode,
       if (alarmTempTenths != null) 'alarm_temp_tenths': alarmTempTenths,
       if (sensorWet != null) 'sensor_wet': sensorWet,
+      if (caps != null) 'caps': caps,
+      if (limitWarnings != null) 'limit_warnings': limitWarnings,
       if (boardState != null) 'board_state': boardState,
       if (boardFlags != null) 'board_flags': boardFlags,
       if (tableSyncedAt != null) 'table_synced_at': tableSyncedAt,
@@ -2050,6 +2117,8 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
       Value<int?>? alarmCode,
       Value<int?>? alarmTempTenths,
       Value<int>? sensorWet,
+      Value<int?>? caps,
+      Value<int>? limitWarnings,
       Value<int?>? boardState,
       Value<int>? boardFlags,
       Value<DateTime?>? tableSyncedAt,
@@ -2083,6 +2152,8 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
       alarmCode: alarmCode ?? this.alarmCode,
       alarmTempTenths: alarmTempTenths ?? this.alarmTempTenths,
       sensorWet: sensorWet ?? this.sensorWet,
+      caps: caps ?? this.caps,
+      limitWarnings: limitWarnings ?? this.limitWarnings,
       boardState: boardState ?? this.boardState,
       boardFlags: boardFlags ?? this.boardFlags,
       tableSyncedAt: tableSyncedAt ?? this.tableSyncedAt,
@@ -2169,6 +2240,12 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
     if (sensorWet.present) {
       map['sensor_wet'] = Variable<int>(sensorWet.value);
     }
+    if (caps.present) {
+      map['caps'] = Variable<int>(caps.value);
+    }
+    if (limitWarnings.present) {
+      map['limit_warnings'] = Variable<int>(limitWarnings.value);
+    }
     if (boardState.present) {
       map['board_state'] = Variable<int>(boardState.value);
     }
@@ -2223,6 +2300,8 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
           ..write('alarmCode: $alarmCode, ')
           ..write('alarmTempTenths: $alarmTempTenths, ')
           ..write('sensorWet: $sensorWet, ')
+          ..write('caps: $caps, ')
+          ..write('limitWarnings: $limitWarnings, ')
           ..write('boardState: $boardState, ')
           ..write('boardFlags: $boardFlags, ')
           ..write('tableSyncedAt: $tableSyncedAt, ')
@@ -4861,6 +4940,398 @@ class DeviceReadingsCompanion extends UpdateCompanion<DeviceReading> {
   }
 }
 
+class $SensorLimitsTable extends SensorLimits
+    with TableInfo<$SensorLimitsTable, SensorLimit> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $SensorLimitsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _scopeMeta = const VerificationMeta('scope');
+  @override
+  late final GeneratedColumn<int> scope = GeneratedColumn<int>(
+      'scope', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _refMeta = const VerificationMeta('ref');
+  @override
+  late final GeneratedColumn<String> ref = GeneratedColumn<String>(
+      'ref', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _flagsMeta = const VerificationMeta('flags');
+  @override
+  late final GeneratedColumn<int> flags = GeneratedColumn<int>(
+      'flags', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _tMinTenthsMeta =
+      const VerificationMeta('tMinTenths');
+  @override
+  late final GeneratedColumn<int> tMinTenths = GeneratedColumn<int>(
+      't_min_tenths', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _tMaxTenthsMeta =
+      const VerificationMeta('tMaxTenths');
+  @override
+  late final GeneratedColumn<int> tMaxTenths = GeneratedColumn<int>(
+      't_max_tenths', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _hMinMeta = const VerificationMeta('hMin');
+  @override
+  late final GeneratedColumn<int> hMin = GeneratedColumn<int>(
+      'h_min', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _hMaxMeta = const VerificationMeta('hMax');
+  @override
+  late final GeneratedColumn<int> hMax = GeneratedColumn<int>(
+      'h_max', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns =>
+      [scope, ref, flags, tMinTenths, tMaxTenths, hMin, hMax];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'sensor_limits';
+  @override
+  VerificationContext validateIntegrity(Insertable<SensorLimit> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('scope')) {
+      context.handle(
+          _scopeMeta, scope.isAcceptableOrUnknown(data['scope']!, _scopeMeta));
+    } else if (isInserting) {
+      context.missing(_scopeMeta);
+    }
+    if (data.containsKey('ref')) {
+      context.handle(
+          _refMeta, ref.isAcceptableOrUnknown(data['ref']!, _refMeta));
+    } else if (isInserting) {
+      context.missing(_refMeta);
+    }
+    if (data.containsKey('flags')) {
+      context.handle(
+          _flagsMeta, flags.isAcceptableOrUnknown(data['flags']!, _flagsMeta));
+    } else if (isInserting) {
+      context.missing(_flagsMeta);
+    }
+    if (data.containsKey('t_min_tenths')) {
+      context.handle(
+          _tMinTenthsMeta,
+          tMinTenths.isAcceptableOrUnknown(
+              data['t_min_tenths']!, _tMinTenthsMeta));
+    } else if (isInserting) {
+      context.missing(_tMinTenthsMeta);
+    }
+    if (data.containsKey('t_max_tenths')) {
+      context.handle(
+          _tMaxTenthsMeta,
+          tMaxTenths.isAcceptableOrUnknown(
+              data['t_max_tenths']!, _tMaxTenthsMeta));
+    } else if (isInserting) {
+      context.missing(_tMaxTenthsMeta);
+    }
+    if (data.containsKey('h_min')) {
+      context.handle(
+          _hMinMeta, hMin.isAcceptableOrUnknown(data['h_min']!, _hMinMeta));
+    } else if (isInserting) {
+      context.missing(_hMinMeta);
+    }
+    if (data.containsKey('h_max')) {
+      context.handle(
+          _hMaxMeta, hMax.isAcceptableOrUnknown(data['h_max']!, _hMaxMeta));
+    } else if (isInserting) {
+      context.missing(_hMaxMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {scope, ref};
+  @override
+  SensorLimit map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return SensorLimit(
+      scope: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}scope'])!,
+      ref: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}ref'])!,
+      flags: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}flags'])!,
+      tMinTenths: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}t_min_tenths'])!,
+      tMaxTenths: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}t_max_tenths'])!,
+      hMin: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}h_min'])!,
+      hMax: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}h_max'])!,
+    );
+  }
+
+  @override
+  $SensorLimitsTable createAlias(String alias) {
+    return $SensorLimitsTable(attachedDatabase, alias);
+  }
+}
+
+class SensorLimit extends DataClass implements Insertable<SensorLimit> {
+  /// SafrLimitScope wire value: 1 zone · 2 unit.
+  final int scope;
+
+  /// SCOPE zone: the zone's label id in decimal; SCOPE unit: the MAC.
+  final String ref;
+
+  /// FLAGS: bit 0 TEMP_ON · bit 1 HUM_ON.
+  final int flags;
+  final int tMinTenths;
+  final int tMaxTenths;
+  final int hMin;
+  final int hMax;
+  const SensorLimit(
+      {required this.scope,
+      required this.ref,
+      required this.flags,
+      required this.tMinTenths,
+      required this.tMaxTenths,
+      required this.hMin,
+      required this.hMax});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['scope'] = Variable<int>(scope);
+    map['ref'] = Variable<String>(ref);
+    map['flags'] = Variable<int>(flags);
+    map['t_min_tenths'] = Variable<int>(tMinTenths);
+    map['t_max_tenths'] = Variable<int>(tMaxTenths);
+    map['h_min'] = Variable<int>(hMin);
+    map['h_max'] = Variable<int>(hMax);
+    return map;
+  }
+
+  SensorLimitsCompanion toCompanion(bool nullToAbsent) {
+    return SensorLimitsCompanion(
+      scope: Value(scope),
+      ref: Value(ref),
+      flags: Value(flags),
+      tMinTenths: Value(tMinTenths),
+      tMaxTenths: Value(tMaxTenths),
+      hMin: Value(hMin),
+      hMax: Value(hMax),
+    );
+  }
+
+  factory SensorLimit.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return SensorLimit(
+      scope: serializer.fromJson<int>(json['scope']),
+      ref: serializer.fromJson<String>(json['ref']),
+      flags: serializer.fromJson<int>(json['flags']),
+      tMinTenths: serializer.fromJson<int>(json['tMinTenths']),
+      tMaxTenths: serializer.fromJson<int>(json['tMaxTenths']),
+      hMin: serializer.fromJson<int>(json['hMin']),
+      hMax: serializer.fromJson<int>(json['hMax']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'scope': serializer.toJson<int>(scope),
+      'ref': serializer.toJson<String>(ref),
+      'flags': serializer.toJson<int>(flags),
+      'tMinTenths': serializer.toJson<int>(tMinTenths),
+      'tMaxTenths': serializer.toJson<int>(tMaxTenths),
+      'hMin': serializer.toJson<int>(hMin),
+      'hMax': serializer.toJson<int>(hMax),
+    };
+  }
+
+  SensorLimit copyWith(
+          {int? scope,
+          String? ref,
+          int? flags,
+          int? tMinTenths,
+          int? tMaxTenths,
+          int? hMin,
+          int? hMax}) =>
+      SensorLimit(
+        scope: scope ?? this.scope,
+        ref: ref ?? this.ref,
+        flags: flags ?? this.flags,
+        tMinTenths: tMinTenths ?? this.tMinTenths,
+        tMaxTenths: tMaxTenths ?? this.tMaxTenths,
+        hMin: hMin ?? this.hMin,
+        hMax: hMax ?? this.hMax,
+      );
+  SensorLimit copyWithCompanion(SensorLimitsCompanion data) {
+    return SensorLimit(
+      scope: data.scope.present ? data.scope.value : this.scope,
+      ref: data.ref.present ? data.ref.value : this.ref,
+      flags: data.flags.present ? data.flags.value : this.flags,
+      tMinTenths:
+          data.tMinTenths.present ? data.tMinTenths.value : this.tMinTenths,
+      tMaxTenths:
+          data.tMaxTenths.present ? data.tMaxTenths.value : this.tMaxTenths,
+      hMin: data.hMin.present ? data.hMin.value : this.hMin,
+      hMax: data.hMax.present ? data.hMax.value : this.hMax,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SensorLimit(')
+          ..write('scope: $scope, ')
+          ..write('ref: $ref, ')
+          ..write('flags: $flags, ')
+          ..write('tMinTenths: $tMinTenths, ')
+          ..write('tMaxTenths: $tMaxTenths, ')
+          ..write('hMin: $hMin, ')
+          ..write('hMax: $hMax')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(scope, ref, flags, tMinTenths, tMaxTenths, hMin, hMax);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is SensorLimit &&
+          other.scope == this.scope &&
+          other.ref == this.ref &&
+          other.flags == this.flags &&
+          other.tMinTenths == this.tMinTenths &&
+          other.tMaxTenths == this.tMaxTenths &&
+          other.hMin == this.hMin &&
+          other.hMax == this.hMax);
+}
+
+class SensorLimitsCompanion extends UpdateCompanion<SensorLimit> {
+  final Value<int> scope;
+  final Value<String> ref;
+  final Value<int> flags;
+  final Value<int> tMinTenths;
+  final Value<int> tMaxTenths;
+  final Value<int> hMin;
+  final Value<int> hMax;
+  final Value<int> rowid;
+  const SensorLimitsCompanion({
+    this.scope = const Value.absent(),
+    this.ref = const Value.absent(),
+    this.flags = const Value.absent(),
+    this.tMinTenths = const Value.absent(),
+    this.tMaxTenths = const Value.absent(),
+    this.hMin = const Value.absent(),
+    this.hMax = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  SensorLimitsCompanion.insert({
+    required int scope,
+    required String ref,
+    required int flags,
+    required int tMinTenths,
+    required int tMaxTenths,
+    required int hMin,
+    required int hMax,
+    this.rowid = const Value.absent(),
+  })  : scope = Value(scope),
+        ref = Value(ref),
+        flags = Value(flags),
+        tMinTenths = Value(tMinTenths),
+        tMaxTenths = Value(tMaxTenths),
+        hMin = Value(hMin),
+        hMax = Value(hMax);
+  static Insertable<SensorLimit> custom({
+    Expression<int>? scope,
+    Expression<String>? ref,
+    Expression<int>? flags,
+    Expression<int>? tMinTenths,
+    Expression<int>? tMaxTenths,
+    Expression<int>? hMin,
+    Expression<int>? hMax,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (scope != null) 'scope': scope,
+      if (ref != null) 'ref': ref,
+      if (flags != null) 'flags': flags,
+      if (tMinTenths != null) 't_min_tenths': tMinTenths,
+      if (tMaxTenths != null) 't_max_tenths': tMaxTenths,
+      if (hMin != null) 'h_min': hMin,
+      if (hMax != null) 'h_max': hMax,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  SensorLimitsCompanion copyWith(
+      {Value<int>? scope,
+      Value<String>? ref,
+      Value<int>? flags,
+      Value<int>? tMinTenths,
+      Value<int>? tMaxTenths,
+      Value<int>? hMin,
+      Value<int>? hMax,
+      Value<int>? rowid}) {
+    return SensorLimitsCompanion(
+      scope: scope ?? this.scope,
+      ref: ref ?? this.ref,
+      flags: flags ?? this.flags,
+      tMinTenths: tMinTenths ?? this.tMinTenths,
+      tMaxTenths: tMaxTenths ?? this.tMaxTenths,
+      hMin: hMin ?? this.hMin,
+      hMax: hMax ?? this.hMax,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (scope.present) {
+      map['scope'] = Variable<int>(scope.value);
+    }
+    if (ref.present) {
+      map['ref'] = Variable<String>(ref.value);
+    }
+    if (flags.present) {
+      map['flags'] = Variable<int>(flags.value);
+    }
+    if (tMinTenths.present) {
+      map['t_min_tenths'] = Variable<int>(tMinTenths.value);
+    }
+    if (tMaxTenths.present) {
+      map['t_max_tenths'] = Variable<int>(tMaxTenths.value);
+    }
+    if (hMin.present) {
+      map['h_min'] = Variable<int>(hMin.value);
+    }
+    if (hMax.present) {
+      map['h_max'] = Variable<int>(hMax.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SensorLimitsCompanion(')
+          ..write('scope: $scope, ')
+          ..write('ref: $ref, ')
+          ..write('flags: $flags, ')
+          ..write('tMinTenths: $tMinTenths, ')
+          ..write('tMaxTenths: $tMaxTenths, ')
+          ..write('hMin: $hMin, ')
+          ..write('hMax: $hMax, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -4874,6 +5345,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $SystemTestsTable systemTests = $SystemTestsTable(this);
   late final $DeviceLabelsTable deviceLabels = $DeviceLabelsTable(this);
   late final $DeviceReadingsTable deviceReadings = $DeviceReadingsTable(this);
+  late final $SensorLimitsTable sensorLimits = $SensorLimitsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -4888,7 +5360,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         otaRunUnits,
         systemTests,
         deviceLabels,
-        deviceReadings
+        deviceReadings,
+        sensorLimits
       ];
 }
 
@@ -5390,6 +5863,8 @@ typedef $$MeshDevicesTableCreateCompanionBuilder = MeshDevicesCompanion
   Value<int?> alarmCode,
   Value<int?> alarmTempTenths,
   Value<int> sensorWet,
+  Value<int?> caps,
+  Value<int> limitWarnings,
   Value<int?> boardState,
   Value<int> boardFlags,
   Value<DateTime?> tableSyncedAt,
@@ -5425,6 +5900,8 @@ typedef $$MeshDevicesTableUpdateCompanionBuilder = MeshDevicesCompanion
   Value<int?> alarmCode,
   Value<int?> alarmTempTenths,
   Value<int> sensorWet,
+  Value<int?> caps,
+  Value<int> limitWarnings,
   Value<int?> boardState,
   Value<int> boardFlags,
   Value<DateTime?> tableSyncedAt,
@@ -5519,6 +5996,12 @@ class $$MeshDevicesTableFilterComposer
 
   ColumnFilters<int> get sensorWet => $composableBuilder(
       column: $table.sensorWet, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get caps => $composableBuilder(
+      column: $table.caps, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get limitWarnings => $composableBuilder(
+      column: $table.limitWarnings, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<int> get boardState => $composableBuilder(
       column: $table.boardState, builder: (column) => ColumnFilters(column));
@@ -5630,6 +6113,13 @@ class $$MeshDevicesTableOrderingComposer
   ColumnOrderings<int> get sensorWet => $composableBuilder(
       column: $table.sensorWet, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<int> get caps => $composableBuilder(
+      column: $table.caps, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get limitWarnings => $composableBuilder(
+      column: $table.limitWarnings,
+      builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<int> get boardState => $composableBuilder(
       column: $table.boardState, builder: (column) => ColumnOrderings(column));
 
@@ -5735,6 +6225,12 @@ class $$MeshDevicesTableAnnotationComposer
   GeneratedColumn<int> get sensorWet =>
       $composableBuilder(column: $table.sensorWet, builder: (column) => column);
 
+  GeneratedColumn<int> get caps =>
+      $composableBuilder(column: $table.caps, builder: (column) => column);
+
+  GeneratedColumn<int> get limitWarnings => $composableBuilder(
+      column: $table.limitWarnings, builder: (column) => column);
+
   GeneratedColumn<int> get boardState => $composableBuilder(
       column: $table.boardState, builder: (column) => column);
 
@@ -5804,6 +6300,8 @@ class $$MeshDevicesTableTableManager extends RootTableManager<
             Value<int?> alarmCode = const Value.absent(),
             Value<int?> alarmTempTenths = const Value.absent(),
             Value<int> sensorWet = const Value.absent(),
+            Value<int?> caps = const Value.absent(),
+            Value<int> limitWarnings = const Value.absent(),
             Value<int?> boardState = const Value.absent(),
             Value<int> boardFlags = const Value.absent(),
             Value<DateTime?> tableSyncedAt = const Value.absent(),
@@ -5838,6 +6336,8 @@ class $$MeshDevicesTableTableManager extends RootTableManager<
             alarmCode: alarmCode,
             alarmTempTenths: alarmTempTenths,
             sensorWet: sensorWet,
+            caps: caps,
+            limitWarnings: limitWarnings,
             boardState: boardState,
             boardFlags: boardFlags,
             tableSyncedAt: tableSyncedAt,
@@ -5872,6 +6372,8 @@ class $$MeshDevicesTableTableManager extends RootTableManager<
             Value<int?> alarmCode = const Value.absent(),
             Value<int?> alarmTempTenths = const Value.absent(),
             Value<int> sensorWet = const Value.absent(),
+            Value<int?> caps = const Value.absent(),
+            Value<int> limitWarnings = const Value.absent(),
             Value<int?> boardState = const Value.absent(),
             Value<int> boardFlags = const Value.absent(),
             Value<DateTime?> tableSyncedAt = const Value.absent(),
@@ -5906,6 +6408,8 @@ class $$MeshDevicesTableTableManager extends RootTableManager<
             alarmCode: alarmCode,
             alarmTempTenths: alarmTempTenths,
             sensorWet: sensorWet,
+            caps: caps,
+            limitWarnings: limitWarnings,
             boardState: boardState,
             boardFlags: boardFlags,
             tableSyncedAt: tableSyncedAt,
@@ -7228,6 +7732,209 @@ typedef $$DeviceReadingsTableProcessedTableManager = ProcessedTableManager<
     ),
     DeviceReading,
     PrefetchHooks Function()>;
+typedef $$SensorLimitsTableCreateCompanionBuilder = SensorLimitsCompanion
+    Function({
+  required int scope,
+  required String ref,
+  required int flags,
+  required int tMinTenths,
+  required int tMaxTenths,
+  required int hMin,
+  required int hMax,
+  Value<int> rowid,
+});
+typedef $$SensorLimitsTableUpdateCompanionBuilder = SensorLimitsCompanion
+    Function({
+  Value<int> scope,
+  Value<String> ref,
+  Value<int> flags,
+  Value<int> tMinTenths,
+  Value<int> tMaxTenths,
+  Value<int> hMin,
+  Value<int> hMax,
+  Value<int> rowid,
+});
+
+class $$SensorLimitsTableFilterComposer
+    extends Composer<_$AppDatabase, $SensorLimitsTable> {
+  $$SensorLimitsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get scope => $composableBuilder(
+      column: $table.scope, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get ref => $composableBuilder(
+      column: $table.ref, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get flags => $composableBuilder(
+      column: $table.flags, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get tMinTenths => $composableBuilder(
+      column: $table.tMinTenths, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get tMaxTenths => $composableBuilder(
+      column: $table.tMaxTenths, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get hMin => $composableBuilder(
+      column: $table.hMin, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get hMax => $composableBuilder(
+      column: $table.hMax, builder: (column) => ColumnFilters(column));
+}
+
+class $$SensorLimitsTableOrderingComposer
+    extends Composer<_$AppDatabase, $SensorLimitsTable> {
+  $$SensorLimitsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get scope => $composableBuilder(
+      column: $table.scope, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get ref => $composableBuilder(
+      column: $table.ref, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get flags => $composableBuilder(
+      column: $table.flags, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get tMinTenths => $composableBuilder(
+      column: $table.tMinTenths, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get tMaxTenths => $composableBuilder(
+      column: $table.tMaxTenths, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get hMin => $composableBuilder(
+      column: $table.hMin, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get hMax => $composableBuilder(
+      column: $table.hMax, builder: (column) => ColumnOrderings(column));
+}
+
+class $$SensorLimitsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $SensorLimitsTable> {
+  $$SensorLimitsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get scope =>
+      $composableBuilder(column: $table.scope, builder: (column) => column);
+
+  GeneratedColumn<String> get ref =>
+      $composableBuilder(column: $table.ref, builder: (column) => column);
+
+  GeneratedColumn<int> get flags =>
+      $composableBuilder(column: $table.flags, builder: (column) => column);
+
+  GeneratedColumn<int> get tMinTenths => $composableBuilder(
+      column: $table.tMinTenths, builder: (column) => column);
+
+  GeneratedColumn<int> get tMaxTenths => $composableBuilder(
+      column: $table.tMaxTenths, builder: (column) => column);
+
+  GeneratedColumn<int> get hMin =>
+      $composableBuilder(column: $table.hMin, builder: (column) => column);
+
+  GeneratedColumn<int> get hMax =>
+      $composableBuilder(column: $table.hMax, builder: (column) => column);
+}
+
+class $$SensorLimitsTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $SensorLimitsTable,
+    SensorLimit,
+    $$SensorLimitsTableFilterComposer,
+    $$SensorLimitsTableOrderingComposer,
+    $$SensorLimitsTableAnnotationComposer,
+    $$SensorLimitsTableCreateCompanionBuilder,
+    $$SensorLimitsTableUpdateCompanionBuilder,
+    (
+      SensorLimit,
+      BaseReferences<_$AppDatabase, $SensorLimitsTable, SensorLimit>
+    ),
+    SensorLimit,
+    PrefetchHooks Function()> {
+  $$SensorLimitsTableTableManager(_$AppDatabase db, $SensorLimitsTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$SensorLimitsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$SensorLimitsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$SensorLimitsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> scope = const Value.absent(),
+            Value<String> ref = const Value.absent(),
+            Value<int> flags = const Value.absent(),
+            Value<int> tMinTenths = const Value.absent(),
+            Value<int> tMaxTenths = const Value.absent(),
+            Value<int> hMin = const Value.absent(),
+            Value<int> hMax = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              SensorLimitsCompanion(
+            scope: scope,
+            ref: ref,
+            flags: flags,
+            tMinTenths: tMinTenths,
+            tMaxTenths: tMaxTenths,
+            hMin: hMin,
+            hMax: hMax,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required int scope,
+            required String ref,
+            required int flags,
+            required int tMinTenths,
+            required int tMaxTenths,
+            required int hMin,
+            required int hMax,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              SensorLimitsCompanion.insert(
+            scope: scope,
+            ref: ref,
+            flags: flags,
+            tMinTenths: tMinTenths,
+            tMaxTenths: tMaxTenths,
+            hMin: hMin,
+            hMax: hMax,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$SensorLimitsTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $SensorLimitsTable,
+    SensorLimit,
+    $$SensorLimitsTableFilterComposer,
+    $$SensorLimitsTableOrderingComposer,
+    $$SensorLimitsTableAnnotationComposer,
+    $$SensorLimitsTableCreateCompanionBuilder,
+    $$SensorLimitsTableUpdateCompanionBuilder,
+    (
+      SensorLimit,
+      BaseReferences<_$AppDatabase, $SensorLimitsTable, SensorLimit>
+    ),
+    SensorLimit,
+    PrefetchHooks Function()>;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -7252,4 +7959,6 @@ class $AppDatabaseManager {
       $$DeviceLabelsTableTableManager(_db, _db.deviceLabels);
   $$DeviceReadingsTableTableManager get deviceReadings =>
       $$DeviceReadingsTableTableManager(_db, _db.deviceReadings);
+  $$SensorLimitsTableTableManager get sensorLimits =>
+      $$SensorLimitsTableTableManager(_db, _db.sensorLimits);
 }

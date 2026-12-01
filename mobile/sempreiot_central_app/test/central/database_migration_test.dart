@@ -66,7 +66,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 17);
+    expect(version, 18);
   });
 
   test('schema v10 -> v11 adds the firmware update history, rows kept',
@@ -117,7 +117,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 17);
+    expect(version, 18);
   });
 
   test('schema v11 -> v12 adds where the image came from, rows kept', () async {
@@ -162,7 +162,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 17);
+    expect(version, 18);
   });
 
   test('schema v12 -> v13 adds the system tests, rows kept', () async {
@@ -210,11 +210,10 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 17);
+    expect(version, 18);
   });
 
-  test('schema v13 -> v14 adds the downlink count column, rows kept',
-      () async {
+  test('schema v13 -> v14 adds the downlink count column, rows kept', () async {
     final dir = await Directory.systemTemp.createTemp('siot_migr_');
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/sempreiot.sqlite');
@@ -241,7 +240,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 17);
+    expect(version, 18);
   });
 
   test('schema v14 -> v15 adds the label ids and tables, drops the zone string',
@@ -287,7 +286,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 17);
+    expect(version, 18);
   });
 
   test('schema v15 -> v16 drops the degraded-link flag, rows kept', () async {
@@ -325,10 +324,11 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 17);
+    expect(version, 18);
   });
 
-  test('schema v16 -> v17 adds the readings table and the alarm cause, '
+  test(
+      'schema v16 -> v17 adds the readings table and the alarm cause, '
       'rows kept', () async {
     final dir = await Directory.systemTemp.createTemp('siot_migr_');
     addTearDown(() => dir.delete(recursive: true));
@@ -373,6 +373,59 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 17);
+    expect(version, 18);
+  });
+
+  test(
+      'schema v17 -> v18 adds the limit table, CAPS and the limit warnings, '
+      'rows kept', () async {
+    final dir = await Directory.systemTemp.createTemp('siot_migr_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/sempreiot.sqlite');
+
+    final fresh = AppDatabase.forTesting(NativeDatabase(file));
+    await fresh.into(fresh.meshDevices).insert(MeshDevicesCompanion.insert(
+          mac: _unitA,
+          firstSeenAt: DateTime.utc(2026, 11, 1),
+          lastSeenAt: DateTime.utc(2026, 11, 2),
+          sensorWet: const Value(1),
+        ));
+    await fresh.close();
+
+    final upgraded = AppDatabase.forTesting(NativeDatabase(file, setup: (raw) {
+      raw.execute('DROP TABLE sensor_limits');
+      raw.execute('ALTER TABLE mesh_devices DROP COLUMN caps');
+      raw.execute('ALTER TABLE mesh_devices DROP COLUMN limit_warnings');
+      raw.execute('PRAGMA user_version = 17');
+    }));
+    addTearDown(upgraded.close);
+
+    final r = await (upgraded.select(upgraded.meshDevices)
+          ..where((t) => t.mac.equals(_unitA)))
+        .getSingle();
+    expect(r.sensorWet, 1);
+    expect(r.caps, isNull);
+    expect(r.limitWarnings, 0);
+
+    await upgraded.replaceSensorLimits(
+      3,
+      [
+        SensorLimitsCompanion.insert(
+            scope: 1,
+            ref: '2',
+            flags: 1,
+            tMinTenths: 180,
+            tMaxTenths: 300,
+            hMin: 20,
+            hMax: 70),
+      ],
+      DateTime.utc(2026, 11, 30),
+    );
+    expect(await upgraded.select(upgraded.sensorLimits).get(), hasLength(1));
+    final version = await upgraded
+        .customSelect('PRAGMA user_version')
+        .map((row) => row.read<int>('user_version'))
+        .getSingle();
+    expect(version, 18);
   });
 }

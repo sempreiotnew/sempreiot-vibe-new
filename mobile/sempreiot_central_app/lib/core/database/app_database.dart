@@ -86,6 +86,15 @@ class MeshDevices extends Table {
   // SENSOR_WET trouble (protocol §7.1.2 0x0E, v3.16): 1 from the TROUBLE
   // until the RESTORE that carries FAULT_CODE 6.
   IntColumn get sensorWet => integer().withDefault(const Constant(0))();
+  // v3.17 (protocol §7.11 / §7.12, schema 18): what the unit can do (CAPS
+  // bits, SafrCaps), from its NAME_ANNOUNCE or the board's DEVICE_TABLE
+  // format 3; null = never stated (older firmware or board).
+  IntColumn get caps => integer().nullable()();
+  // v3.17 (protocol §15.6, schema 18): the user's limits the unit says are
+  // crossed right now, one bit per code (safrLimitWarn*): set by its ALERT
+  // 0x0F–0x12, cleared by the OK with the same code — never latched; a
+  // mains unit's restart clears them (its state is RAM, §15.5).
+  IntColumn get limitWarnings => integer().withDefault(const Constant(0))();
   // v3.2 DEVICE_TABLE mirror (spec §7.12, lifecycle §3): the board's view of
   // this MAC. boardState: 0 expected · 1 online · 2 missing · 3 retired,
   // null = not (yet) in the board's table. boardFlags: SafrDeviceFlags bits.
@@ -237,6 +246,32 @@ class DeviceReadings extends Table {
 /// How long a unit's readings are kept.
 const readingRetention = Duration(hours: 24);
 
+/// The board's sensor-limit table (protocol §15.3, v3.17) as it last sent
+/// it in LIMIT_TABLE: one row per entry — a zone's default or a unit's own
+/// limits. Replaced whole when the last page arrives; its REV is kept in
+/// DeviceMetadata [limitTableMetaKey]. Values as on the wire (§15.2).
+class SensorLimits extends Table {
+  /// SafrLimitScope wire value: 1 zone · 2 unit.
+  IntColumn get scope => integer()();
+
+  /// SCOPE zone: the zone's label id in decimal; SCOPE unit: the MAC.
+  TextColumn get ref => text()();
+
+  /// FLAGS: bit 0 TEMP_ON · bit 1 HUM_ON.
+  IntColumn get flags => integer()();
+  IntColumn get tMinTenths => integer()();
+  IntColumn get tMaxTenths => integer()();
+  IntColumn get hMin => integer()();
+  IntColumn get hMax => integer()();
+
+  @override
+  Set<Column> get primaryKey => {scope, ref};
+}
+
+/// DeviceMetadata key of the limit table's REV and when it arrived:
+/// `{"rev": 7, "at": "2026-11-30T14:32:00Z"}`.
+const limitTableMetaKey = 'limit_table';
+
 @DriftDatabase(tables: [
   SerialPackets,
   DeviceMetadata,
@@ -248,6 +283,7 @@ const readingRetention = Duration(hours: 24);
   SystemTests,
   DeviceLabels,
   DeviceReadings,
+  SensorLimits,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'sempreiot'));
@@ -256,7 +292,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 17;
+  int get schemaVersion => 18;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -357,7 +393,8 @@ class AppDatabase extends _$AppDatabase {
               await m.addColumn(meshDevices, meshDevices.linkKind);
             }
             if (await _hasColumn('mesh_devices', 'zone')) {
-              await customStatement('ALTER TABLE mesh_devices DROP COLUMN zone');
+              await customStatement(
+                  'ALTER TABLE mesh_devices DROP COLUMN zone');
             }
           }
           if (from < 16) {
@@ -386,6 +423,20 @@ class AppDatabase extends _$AppDatabase {
             }
             if (!await _hasColumn('mesh_devices', 'sensor_wet')) {
               await m.addColumn(meshDevices, meshDevices.sensorWet);
+            }
+          }
+          if (from < 18) {
+            // Sensor limits (protocol 3.17): the board's limit table, what
+            // each unit can do (CAPS) and its active limit warnings. Each
+            // step only when absent (the migration tests).
+            if (!await _hasTable('sensor_limits')) {
+              await m.createTable(sensorLimits);
+            }
+            if (!await _hasColumn('mesh_devices', 'caps')) {
+              await m.addColumn(meshDevices, meshDevices.caps);
+            }
+            if (!await _hasColumn('mesh_devices', 'limit_warnings')) {
+              await m.addColumn(meshDevices, meshDevices.limitWarnings);
             }
           }
         },
@@ -456,7 +507,8 @@ class AppDatabase extends _$AppDatabase {
       (select(deviceReadings)
             ..where((t) =>
                 t.deviceMac.equals(mac) & t.at.isBiggerOrEqualValue(since))
-            ..orderBy([(t) => OrderingTerm.asc(t.at), (t) => OrderingTerm.asc(t.id)]))
+            ..orderBy(
+                [(t) => OrderingTerm.asc(t.at), (t) => OrderingTerm.asc(t.id)]))
           .watch();
 
   /// For every unit: its newest reading and the ones of the [window]
@@ -468,7 +520,8 @@ class AppDatabase extends _$AppDatabase {
                 'at >= (SELECT MAX(n.at) FROM device_readings n '
                 'WHERE n.device_mac = device_readings.device_mac) - '
                 '${window.inSeconds}'))
-            ..orderBy([(t) => OrderingTerm.asc(t.at), (t) => OrderingTerm.asc(t.id)]))
+            ..orderBy(
+                [(t) => OrderingTerm.asc(t.at), (t) => OrderingTerm.asc(t.id)]))
           .watch();
 
   Future<void> deleteOlderThan(DateTime cutoff) async {
@@ -524,6 +577,10 @@ class AppDatabase extends _$AppDatabase {
         await delete(deviceLabels).go();
         await delete(deviceEvents).go();
         await delete(deviceReadings).go();
+        await delete(sensorLimits).go();
+        await (delete(deviceMetadata)
+              ..where((t) => t.key.equals(limitTableMetaKey)))
+            .go();
       });
 
   /// Wipes the mesh device registry (the Rede map). Live devices
@@ -614,6 +671,22 @@ class AppDatabase extends _$AppDatabase {
           await into(deviceLabels).insert(DeviceLabelsCompanion.insert(
               kind: kind, labelId: e.key, name: e.value));
         }
+      });
+
+  /// The board's limit table as last mirrored, live.
+  Stream<List<SensorLimit>> watchSensorLimits() => select(sensorLimits).watch();
+
+  /// The board sent its complete limit table (protocol §15.3): this copy
+  /// becomes exactly that, with its revision.
+  Future<void> replaceSensorLimits(
+          int rev, List<SensorLimitsCompanion> rows, DateTime at) =>
+      transaction(() async {
+        await delete(sensorLimits).go();
+        for (final r in rows) {
+          await into(sensorLimits).insert(r);
+        }
+        await setMeta(limitTableMetaKey,
+            jsonEncode({'rev': rev, 'at': at.toUtc().toIso8601String()}));
       });
 
   /// How many units carry this label (DEL_LABEL is refused while any does).

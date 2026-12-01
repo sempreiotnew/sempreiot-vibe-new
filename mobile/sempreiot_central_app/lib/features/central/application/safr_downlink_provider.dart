@@ -132,6 +132,10 @@ class SafrDownlink {
     await requestJournalBackfill();
     await sendGetInstallation();
     await sendGetDeviceTable();
+    // v3.17 (§15.3): the limit table, after the device table — whose
+    // format-3 request also brings the label tables (§7.12), so the zones
+    // are known when the limits arrive. An older board stays silent.
+    await sendGetLimits();
     // Whoever asks the board something once the link is up does it now:
     // the rollout controller sends GET_ROLLOUT (§13.6).
     if (!_disposed) _ref.read(linkUpSequenceProvider.notifier).state++;
@@ -141,13 +145,27 @@ class SafrDownlink {
   /// come back as DEVICE_TABLE frames routed by ingest. No ACK expected.
   /// v3.8: always asks for format 2 (product fields, label ids, link; the
   /// board then also sends its label tables); an older board answers in
-  /// the layout it knows.
+  /// the layout it knows. v3.17: format 3 — the same plus each unit's CAPS
+  /// (COUNT bit 5); a board that does not know it answers format 2.
   Future<void> sendGetDeviceTable({int page = 0}) async {
     final frame = _encoder.encode(
       msgType: SafrMsgType.command,
       payload: SafrCommandPayload.build(
           cmd: SafrCommand.getDeviceTable,
           args: SafrGetDeviceTableArgs.build(page: page)),
+      dstMac: safrBroadcastMacBytes,
+    );
+    await _write(frame);
+  }
+
+  /// v3.17 (spec §15.3, §7.6 0x29): asks the board for its limit table;
+  /// the pages come back as LIMIT_TABLE frames routed by ingest. No ACK.
+  Future<void> sendGetLimits({int page = 0}) async {
+    final frame = _encoder.encode(
+      msgType: SafrMsgType.command,
+      payload: SafrCommandPayload.build(
+          cmd: SafrCommand.getLimits,
+          args: SafrGetLimitsArgs.build(page: page)),
       dstMac: safrBroadcastMacBytes,
     );
     await _write(frame);
@@ -216,6 +234,31 @@ class SafrDownlink {
         args: SafrDelLabelArgs.build(kind: kind, id: id),
         dstMac: safrBroadcastMacBytes,
         description: 'apagar ${kind.singular.toLowerCase()}',
+      );
+
+  // ── v3.17 sensor limits (spec §15.3) — board-only, never relayed ──
+
+  /// Create or replace the limits of one zone or one unit. The board ACKs,
+  /// answers with every LIMIT_TABLE page — the confirmation — and then
+  /// sends each affected unit its effective limits (§15.4).
+  Future<LifecycleResult> sendSetLimit(SafrLimit limit) => _lifecycle(
+        cmd: SafrCommand.setLimit,
+        args: SafrSetLimitArgs.build(limit),
+        dstMac: safrBroadcastMacBytes,
+        description: 'limites de temperatura e umidade',
+        targetMac: limit.mac,
+      );
+
+  /// Delete a unit's own limits (it follows its zone again) or a zone's.
+  Future<LifecycleResult> sendDelLimit({int? zoneId, String? mac}) =>
+      _lifecycle(
+        cmd: SafrCommand.delLimit,
+        args: zoneId != null
+            ? SafrDelLimitArgs.zone(zoneId)
+            : SafrDelLimitArgs.unit(mac!),
+        dstMac: safrBroadcastMacBytes,
+        description: 'apagar limites próprios',
+        targetMac: mac,
       );
 
   Future<LifecycleResult> sendRetireDevice(String mac) => _lifecycle(

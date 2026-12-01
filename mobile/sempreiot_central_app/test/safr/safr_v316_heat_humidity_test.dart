@@ -101,7 +101,8 @@ void main() {
     test('the wire values', () {
       expect(SafrEventCode.fromWire(0x0D), SafrEventCode.heatRiseAlarm);
       expect(SafrEventCode.fromWire(0x0E), SafrEventCode.sensorWet);
-      expect(SafrEventCode.fromWire(0x0F), SafrEventCode.unknown);
+      // 0x0F is TEMP_HIGH since v3.17 (safr_v317_limits_test.dart).
+      expect(SafrEventCode.fromWire(0x13), SafrEventCode.unknown);
       expect(fltSensorWet, 1 << 5);
     });
   });

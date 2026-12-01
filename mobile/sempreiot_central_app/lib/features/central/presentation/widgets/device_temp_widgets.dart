@@ -8,9 +8,12 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
 import '../../application/central_mirror_viewer.dart';
 import '../../application/device_readings_provider.dart';
+import '../../application/sensor_limits_provider.dart';
 import '../../application/topology_provider.dart';
+import '../../domain/limits/sensor_limits.dart';
 import '../../domain/readings/temp_reading.dart';
-import '../../domain/safr/safr_v2_payloads.dart' show safrHeatAlarmTenths;
+import '../../domain/safr/safr_v2_payloads.dart'
+    show SafrLimitValues, safrHeatAlarmTenths;
 import 'device_detail_widgets.dart';
 
 // Temperature and humidity on screen (phase 5 brief §8): the pill of a
@@ -91,6 +94,7 @@ class DeviceTempSection extends ConsumerStatefulWidget {
   static const keyHumidity = ValueKey('device-humidity-value');
   static const keyAge = ValueKey('device-reading-age');
   static const keyChart = ValueKey('device-temp-chart');
+  static const keyWarnings = ValueKey('device-limit-warnings');
 
   @override
   ConsumerState<DeviceTempSection> createState() => _DeviceTempSectionState();
@@ -136,6 +140,11 @@ class _DeviceTempSectionState extends ConsumerState<DeviceTempSection> {
                     : ref.watch(deviceChartProvider(node.mac)))
                 .valueOrNull ??
             const <TempPoint>[];
+    // The user's limits that reach this unit (protocol §15.1): dashed lines
+    // on its chart. None: nothing drawn.
+    final limits =
+        viewOnly ? null : ref.watch(effectiveLimitsProvider(node.mac));
+    final warnings = limitWarningList(node.limitWarnings);
     final muted = context.textSecondary.withValues(alpha: 0.7);
     final valueColor = offline
         ? muted
@@ -175,6 +184,17 @@ class _DeviceTempSectionState extends ConsumerState<DeviceTempSection> {
               ],
             ),
           ),
+          // A crossed limit (§15.6): amber, a warning — never the alarm red.
+          if (warnings.isNotEmpty)
+            Padding(
+              key: DeviceTempSection.keyWarnings,
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [for (final w in warnings) LimitWarningPill(w)],
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Text(
@@ -218,7 +238,7 @@ class _DeviceTempSectionState extends ConsumerState<DeviceTempSection> {
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                          TempChartLegend(muted: offline),
+                          TempChartLegend(muted: offline, limits: limits),
                         ],
                       ),
                       const SizedBox(height: 8),
@@ -228,6 +248,7 @@ class _DeviceTempSectionState extends ConsumerState<DeviceTempSection> {
                           points: points,
                           now: now,
                           muted: offline,
+                          limits: limits,
                         )
                       else
                         // Two fingers: apart = closer (less time, finer
@@ -249,6 +270,7 @@ class _DeviceTempSectionState extends ConsumerState<DeviceTempSection> {
                             now: now,
                             muted: offline,
                             window: _window,
+                            limits: limits,
                           ),
                         ),
                       const SizedBox(height: 6),
@@ -273,6 +295,56 @@ class _DeviceTempSectionState extends ConsumerState<DeviceTempSection> {
 
 String _capital(String s) =>
     s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+/// "⚠ Temperatura alta": a crossed user limit (protocol §15.6) — amber, a
+/// warning. Never latched: it leaves when the unit says it is normal again.
+class LimitWarningPill extends StatelessWidget {
+  const LimitWarningPill(this.text, {super.key, this.compact = false});
+
+  final String text;
+
+  /// The size of a Dispositivos card's pills.
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    const color = AppColors.warning;
+    return Semantics(
+      label: 'Aviso: $text',
+      excludeSemantics: true,
+      child: Container(
+        padding: compact
+            ? const EdgeInsets.symmetric(horizontal: 7, vertical: 3)
+            : const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(compact ? 8 : 10),
+          border: Border.all(color: color.withValues(alpha: 0.45), width: 0.8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.warning_amber_rounded,
+                size: compact ? 11 : 15, color: color),
+            SizedBox(width: compact ? 3 : 6),
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: color,
+                  fontSize: compact ? 10.5 : 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _Reading extends StatelessWidget {
   const _Reading({
@@ -335,6 +407,7 @@ class TempChartGeometry {
     required this.now,
     this.window = tempChartWindow,
     this.fit = false,
+    this.limits,
   }) : points = [
           for (final p in points)
             if (!p.at.isBefore(now.subtract(window)) && !p.at.isAfter(now)) p,
@@ -348,9 +421,18 @@ class TempChartGeometry {
         if (p.tenths < lo) lo = p.tenths;
         if (p.tenths > hi) hi = p.tenths;
       }
+      // The user's limits are always in view on this scale.
+      final l = limits;
+      if (l != null && l.tempOn) {
+        if (l.tMinTenths < lo) lo = l.tMinTenths;
+        if (l.tMaxTenths > hi) hi = l.tMaxTenths;
+      }
       // Whole steps of 10 °C around what is drawn, the 57 °C line included.
-      // With nothing to draw: 0 … 60 °C.
-      minTenths = this.points.isEmpty ? 0 : (lo / 100).floor() * 100;
+      // With nothing to draw: 0 … 60 °C (lower for a minimum below 0).
+      minTenths =
+          this.points.isEmpty && (l == null || !l.tempOn || l.tMinTenths >= 0)
+              ? 0
+              : (lo / 100).floor() * 100;
       maxTenths = (hi / 100).floor() * 100 + 100;
       tempStepTenths = maxTenths - minTenths > 600 ? 200 : 100;
     }
@@ -401,6 +483,12 @@ class TempChartGeometry {
       if (hi == null || h > hi) hi = h;
     }
     hasHumidity = lo != null;
+    // On the fixed scale the humidity limits are always in view.
+    final l = limits;
+    if (!fit && hasHumidity && l != null && l.humOn) {
+      if (l.hMin < lo!) lo = l.hMin;
+      if (l.hMax > hi!) hi = l.hMax;
+    }
     final least = fit ? chartMinHumiditySpan(window) : 20;
     // Bounds on whole 10 % — on whole 2 % when the zoom allows under 20 %.
     final unit = least >= 20 ? 10 : 2;
@@ -429,6 +517,25 @@ class TempChartGeometry {
 
   /// The scales follow the readings in view (the readings screen).
   final bool fit;
+
+  /// The unit's effective limits (protocol §15.1): dashed lines. Null =
+  /// none.
+  final SafrLimitValues? limits;
+
+  /// The temperature limits drawn: switched on and inside the scale.
+  List<int> get tempLimitLines => [
+        if (limits case final l? when l.tempOn)
+          for (final t in [l.tMinTenths, l.tMaxTenths])
+            if (t >= minTenths && t <= maxTenths) t,
+      ];
+
+  /// The humidity limits drawn: switched on, a humidity scale drawn, and
+  /// inside it.
+  List<int> get humidityLimitLines => [
+        if (limits case final l? when l.humOn && hasHumidity)
+          for (final h in [l.hMin, l.hMax])
+            if (h >= minHumidity && h <= maxHumidity) h,
+      ];
 
   /// The points drawn, oldest first.
   final List<TempPoint> points;
@@ -485,10 +592,14 @@ class TempChart extends StatelessWidget {
     required this.now,
     this.muted = false,
     this.window,
+    this.limits,
   });
 
   final List<TempPoint> points;
   final DateTime now;
+
+  /// The unit's effective limits: dashed lines. Null = none.
+  final SafrLimitValues? limits;
 
   /// The unit is not heard: drawn grey.
   final bool muted;
@@ -511,6 +622,7 @@ class TempChart extends StatelessWidget {
       now: now,
       window: window ?? tempChartWindow,
       fit: window != null,
+      limits: limits,
     );
     final grey = context.textSecondary.withValues(alpha: 0.6);
     final span = chartWindowText(geometry.window);
@@ -561,10 +673,14 @@ class TempChart extends StatelessWidget {
   }
 }
 
-/// "● Temperatura  ● Umidade": which line is which.
+/// "● Temperatura  ● Umidade": which line is which — and, for a unit with
+/// limits, "- - Limites 18–30 °C" in the colour of the line they bound.
 class TempChartLegend extends StatelessWidget {
-  const TempChartLegend({super.key, this.muted = false});
+  const TempChartLegend({super.key, this.muted = false, this.limits});
   final bool muted;
+  final SafrLimitValues? limits;
+
+  static const keyLimits = ValueKey('temp-chart-legend-limits');
 
   @override
   Widget build(BuildContext context) {
@@ -588,12 +704,48 @@ class TempChartLegend extends StatelessWidget {
             ),
           ],
         );
+    Widget dashed(Color color, String text) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < 3; i++)
+              Container(
+                width: 4,
+                height: 2,
+                margin: const EdgeInsets.only(right: 2),
+                color: color,
+              ),
+            const SizedBox(width: 3),
+            Text(
+              text,
+              style: TextStyle(
+                color: context.textSecondary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        );
+    final l = limits;
     return Wrap(
       spacing: 14,
       runSpacing: 4,
       children: [
         item(muted ? grey : TempChart.tempColor, 'Temperatura'),
         item(muted ? grey : TempChart.humidityColor, 'Umidade'),
+        if (l != null && l.tempOn)
+          KeyedSubtree(
+            key: keyLimits,
+            child: dashed(
+              muted ? grey : TempChart.tempColor,
+              'Limites ${limitTempText(l.tMinTenths)}–'
+              '${limitTempText(l.tMaxTenths)} °C',
+            ),
+          ),
+        if (l != null && l.humOn)
+          dashed(
+            muted ? grey : TempChart.humidityColor,
+            'Limites ${l.hMin}–${l.hMax} %',
+          ),
       ],
     );
   }
@@ -735,6 +887,26 @@ class _TempChartPainter extends CustomPainter {
           right: true);
     }
 
+    // The user's limits (protocol §15.1), dashed in the colour of the line
+    // they bound, each with its value at the left end.
+    void limitLine(double y, Color color, String text) {
+      final paint = Paint()
+        ..color = color.withValues(alpha: 0.9)
+        ..strokeWidth = 1.2;
+      for (var x = plot.left; x < plot.right; x += 10) {
+        final end = x + 6 > plot.right ? plot.right : x + 6;
+        canvas.drawLine(Offset(x, y), Offset(end, y), paint);
+      }
+      _text(canvas, text, Offset(plot.left + 3, y - 12), color);
+    }
+
+    for (final t in g.tempLimitLines) {
+      limitLine(at(0, g.yOf(t)).dy, line, '${limitTempText(t)} °C');
+    }
+    for (final h in g.humidityLimitLines) {
+      limitLine(at(0, g.yOfHumidity(h)).dy, humidity, '$h %');
+    }
+
     // Humidity first, the temperature over it.
     if (g.hasHumidity) {
       _series(
@@ -762,6 +934,7 @@ class _TempChartPainter extends CustomPainter {
       old.geometry.points.length != geometry.points.length ||
       old.geometry.now != geometry.now ||
       old.geometry.window != geometry.window ||
+      old.geometry.limits != geometry.limits ||
       old.line != line ||
       old.humidity != humidity ||
       old.grid != grid ||

@@ -35,6 +35,7 @@ void main() {
         alarmLatched: 1,
         boardFlags: 0,
         sensorWet: 0,
+        limitWarnings: 0,
       );
 
   const sizes = {

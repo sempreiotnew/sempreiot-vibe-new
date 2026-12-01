@@ -50,7 +50,22 @@ class TopologyNode {
     this.alarmCode,
     this.alarmTempTenths,
     this.sensorWet = false,
+    this.caps,
+    this.limitWarnings = 0,
   });
+
+  /// v3.17 CAPS (protocol §7.11): what the unit can do; null = not stated.
+  final int? caps;
+
+  /// v3.17 (§15.6): the user's limits it says are crossed right now —
+  /// `safrLimitWarn*` bits. A warning, never an alarm.
+  final int limitWarnings;
+
+  /// It has a temperature or humidity sensor: it can take limits (§15.4).
+  bool get takesLimits => SafrCaps.takesLimits(caps);
+
+  /// The board is still sending it its limits (DEVICE_TABLE flag, §7.12).
+  bool get pendingLimits => boardFlags & SafrDeviceFlags.pendingLimits != 0;
 
   /// The unit's last reading (protocol §7.3 / §7.1, v3.16): temperature in
   /// °C × 10, humidity in whole %, and when the frame that carried them
@@ -322,6 +337,8 @@ final topologyProvider = Provider<List<TopologyNode>>((ref) {
         alarmTempTenths:
             s.device.alarmLatched == 1 ? s.device.alarmTempTenths : null,
         sensorWet: s.device.sensorWet == 1,
+        caps: s.device.caps,
+        limitWarnings: s.device.limitWarnings,
       ),
   ]..sort((a, b) {
       final byLayer = a.layer.compareTo(b.layer);

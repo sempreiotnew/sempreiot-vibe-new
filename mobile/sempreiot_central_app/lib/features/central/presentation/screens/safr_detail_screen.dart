@@ -1101,6 +1101,9 @@ class _WireDetailScaffold extends ConsumerWidget {
         v2.SafrMsgType.labelTable =>
           'Zonas ou endereçamentos da placa: os nomes por trás dos ids de '
               'cada dispositivo (§14.2).',
+        v2.SafrMsgType.limitTable =>
+          'Limites de temperatura e umidade guardados na Central, por zona '
+              'e por dispositivo (§15.3).',
         v2.SafrMsgType.unknown => null,
       };
 
@@ -1227,6 +1230,15 @@ class _WireDetailScaffold extends ConsumerWidget {
               'retido — só o rearme do operador limpa.',
         v2p.SafrEventCode.rfInterference =>
           'Interferência/degradação no enlace de rádio (EN 54-25).',
+        v2p.SafrEventCode.tempHigh => 'Temperatura alta: acima do máximo do '
+            'usuário (§15.5). Aviso, não é incêndio; um OK com o mesmo código '
+            'diz que voltou ao normal.',
+        v2p.SafrEventCode.tempLow => 'Temperatura baixa: abaixo do mínimo do '
+            'usuário (§15.5). Aviso, não é incêndio.',
+        v2p.SafrEventCode.humidityHigh => 'Umidade alta: acima do máximo do '
+            'usuário (§15.5). Aviso, não é incêndio.',
+        v2p.SafrEventCode.humidityLow => 'Umidade baixa: abaixo do mínimo do '
+            'usuário (§15.5). Aviso, não é incêndio.',
         _ => null,
       };
 
@@ -1276,7 +1288,9 @@ class _WireDetailScaffold extends ConsumerWidget {
             (
               'Quais batimentos (mais recente à esquerda)',
               [
-                for (var i = 0; i < v2p.SafrHeartbeatPayload.dlHeardExpected; i++)
+                for (var i = 0;
+                    i < v2p.SafrHeartbeatPayload.dlHeardExpected;
+                    i++)
                   v2p.SafrHeartbeatPayload.heardAt(p.dlMap!, i) ? '✓' : '✗',
               ].join(' '),
               'DL_MAP (v3.7, §7.3): os últimos 8 batimentos da placa, ouvido '
@@ -1324,7 +1338,8 @@ class _WireDetailScaffold extends ConsumerWidget {
               v2p.SafrAckStatus.ok => 'OK',
               v2p.SafrAckStatus.error => 'ERROR',
               v2p.SafrAckStatus.unknownDst => 'UNKNOWN_DST',
-              v2p.SafrAckStatus.unknown => '0x${p.status.wire.toRadixString(16)}',
+              v2p.SafrAckStatus.unknown =>
+                '0x${p.status.wire.toRadixString(16)}',
             },
             'OK = processado · ERROR = recebido mas recusado · '
                 'UNKNOWN_DST = destino inexistente.',
@@ -1408,6 +1423,17 @@ class _WireDetailScaffold extends ConsumerWidget {
                 'Pede as tabelas de zonas / endereçamentos (resposta: LABELS).',
               v2p.SafrCommand.setDeviceIds =>
                 'Zona e endereçamento de um dispositivo, só na placa (§14.1).',
+              v2p.SafrCommand.setLimits =>
+                'A Central manda a um dispositivo os seus limites de '
+                    'temperatura e umidade (§15.4).',
+              v2p.SafrCommand.setLimit =>
+                'Grava na Central os limites de uma zona ou de um '
+                    'dispositivo (§15.3).',
+              v2p.SafrCommand.delLimit =>
+                'Apaga os limites próprios de um dispositivo (ou de uma '
+                    'zona) na Central (§15.3).',
+              v2p.SafrCommand.getLimits =>
+                'Pede a tabela de limites (resposta: LIMITS).',
               null => 'Código que este app não conhece.',
             },
           ),
@@ -1465,21 +1491,41 @@ class _WireDetailScaffold extends ConsumerWidget {
       case v2p.SafrInstallationPayload p:
         return [
           ('Nome', p.name, null),
-          ('SYSTEM_ID', '0x${p.systemId.toRadixString(16).toUpperCase().padLeft(4, '0')}', null),
+          (
+            'SYSTEM_ID',
+            '0x${p.systemId.toRadixString(16).toUpperCase().padLeft(4, '0')}',
+            null
+          ),
           ('Canal', '${p.channel}', null),
           ('Rede', p.netSsid, null),
-          ('Dispositivos', '${p.enrolled.length}', 'Visão antiga; a tabela completa vem em DEVICE_TABLE.'),
+          (
+            'Dispositivos',
+            '${p.enrolled.length}',
+            'Visão antiga; a tabela completa vem em DEVICE_TABLE.'
+          ),
           for (final e in p.enrolled)
-            ('  ${e.mac}', [e.name, if (e.zone.isNotEmpty) e.zone].join(' · '), null),
+            (
+              '  ${e.mac}',
+              [e.name, if (e.zone.isNotEmpty) e.zone].join(' · '),
+              null
+            ),
         ];
       case v2p.SafrNameAnnouncePayload p:
         return [
           ('Nome', p.name, null),
           if (p.zone.isNotEmpty)
-            ('Zona (reservado)', p.zone, 'Campo reservado desde v3.8: a placa ignora.'),
+            (
+              'Zona (reservado)',
+              p.zone,
+              'Campo reservado desde v3.8: a placa ignora.'
+            ),
           ('Papel', p.role.name, null),
           if (p.productCode != null)
-            ('Produto', '0x${p.productCode!.toRadixString(16).padLeft(4, '0').toUpperCase()}', null),
+            (
+              'Produto',
+              '0x${p.productCode!.toRadixString(16).padLeft(4, '0').toUpperCase()}',
+              null
+            ),
           if (p.hwRev != null) ('Revisão HW', '${p.hwRev}', null),
           if (p.fwVersion != null) ('Firmware', p.fwVersion!, null),
         ];
@@ -1503,17 +1549,33 @@ class _WireDetailScaffold extends ConsumerWidget {
       case v2p.SafrCodePayload p:
         return [
           ('Nome', p.code.name, null),
-          ('SYSTEM_ID', '0x${p.code.systemId.toRadixString(16).toUpperCase().padLeft(4, '0')}', null),
+          (
+            'SYSTEM_ID',
+            '0x${p.code.systemId.toRadixString(16).toUpperCase().padLeft(4, '0')}',
+            null
+          ),
           ('Canal', '${p.code.channel}', null),
-          ('Chaves', 'não exibidas', 'A rede e a chave SAFR viajam cifradas e não aparecem no registro.'),
+          (
+            'Chaves',
+            'não exibidas',
+            'A rede e a chave SAFR viajam cifradas e não aparecem no registro.'
+          ),
         ];
       case v2p.SafrParentProbePayload p:
         return [
-          ('Propósito', p.isSurvey ? 'teste de alcance' : 'procura de pai', null),
+          (
+            'Propósito',
+            p.isSurvey ? 'teste de alcance' : 'procura de pai',
+            null
+          ),
         ];
       case v2p.SafrParentOfferPayload p:
         return [
-          ('Propósito', p.purpose == 1 ? 'teste de alcance' : 'procura de pai', null),
+          (
+            'Propósito',
+            p.purpose == 1 ? 'teste de alcance' : 'procura de pai',
+            null
+          ),
           ('Sinal ouvido', '${p.rssiSeen} dBm', null),
           ('Camada', p.layer == null ? 'sem rede' : '${p.layer}', null),
         ];

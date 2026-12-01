@@ -127,6 +127,8 @@ final boardSyncProvider =
       final downlink = ref.read(safrDownlinkProvider);
       await downlink.sendGetInstallation();
       await downlink.sendGetDeviceTable();
+      // v3.17: and the limit table (§15.3).
+      await downlink.sendGetLimits();
     },
     prune: (listed, before) =>
         ref.read(appDatabaseProvider).pruneUnlistedSilentRows(listed, before),

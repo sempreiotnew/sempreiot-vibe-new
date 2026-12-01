@@ -46,13 +46,11 @@ String safrCommandName(int raw) {
 }
 
 /// Protocol name of a MSG_TYPE (`EVENT_LOG_DATA`, `OTA_PUSH_RESULT`, …).
-String safrMsgTypeName(SafrMsgType t, int raw) => t == SafrMsgType.unknown
-    ? 'MSG_TYPE 0x${_hex2(raw)}'
-    : _upperSnake(t.name);
+String safrMsgTypeName(SafrMsgType t, int raw) =>
+    t == SafrMsgType.unknown ? 'MSG_TYPE 0x${_hex2(raw)}' : _upperSnake(t.name);
 
-String _upperSnake(String camel) => camel
-    .replaceAllMapped(RegExp('[A-Z]'), (m) => '_${m[0]}')
-    .toUpperCase();
+String _upperSnake(String camel) =>
+    camel.replaceAllMapped(RegExp('[A-Z]'), (m) => '_${m[0]}').toUpperCase();
 
 String _hex2(int v) => v.toRadixString(16).padLeft(2, '0').toUpperCase();
 
@@ -76,6 +74,7 @@ SafrLogGroup safrLogGroup(SafrMsgType t) => switch (t) {
       SafrMsgType.installation ||
       SafrMsgType.deviceTable ||
       SafrMsgType.labelTable ||
+      SafrMsgType.limitTable ||
       SafrMsgType.code =>
         SafrLogGroup.installation,
       SafrMsgType.otaPushBegin ||
@@ -94,9 +93,21 @@ SafrFrameLook safrFrameLook(SafrWireFrame f) {
   final name = safrMsgTypeName(f.msgType, f.msgTypeRaw);
   return switch (f.payload) {
     SafrEventPayload p => switch (p.eventType) {
-        SafrEventType.alarm => (color: AppColors.error, chip: 'ALARM', name: name),
-        SafrEventType.alert => (color: AppColors.warning, chip: 'ALERT', name: name),
-        SafrEventType.trouble => (color: AppColors.trouble, chip: 'TROUBLE', name: name),
+        SafrEventType.alarm => (
+            color: AppColors.error,
+            chip: 'ALARM',
+            name: name
+          ),
+        SafrEventType.alert => (
+            color: AppColors.warning,
+            chip: 'ALERT',
+            name: name
+          ),
+        SafrEventType.trouble => (
+            color: AppColors.trouble,
+            chip: 'TROUBLE',
+            name: name
+          ),
         _ => (color: AppColors.success, chip: 'OK', name: name),
       },
     SafrHeartbeatPayload _ => (color: _network, chip: 'HB', name: name),
@@ -113,6 +124,7 @@ SafrFrameLook safrFrameLook(SafrWireFrame f) {
     SafrNameAnnouncePayload _ => (color: _network, chip: 'NAME', name: name),
     SafrDeviceTablePayload _ => (color: _install, chip: 'TABLE', name: name),
     SafrLabelTablePayload _ => (color: _install, chip: 'LABELS', name: name),
+    SafrLimitTablePayload _ => (color: _install, chip: 'LIMITS', name: name),
     SafrCodePayload _ => (color: _install, chip: 'CODE', name: name),
     SafrParentProbePayload _ => (color: _topology, chip: 'PROBE', name: name),
     SafrParentOfferPayload _ => (color: _topology, chip: 'OFFER', name: name),
@@ -134,9 +146,16 @@ SafrFrameLook safrFrameLook(SafrWireFrame f) {
         ? (color: AppColors.ledCyan, chip: 'OTA OK', name: name)
         : (color: AppColors.error, chip: 'OTA ERR', name: name),
     SafrOtaRolloutPayload _ => (color: _update, chip: 'ROLL', name: name),
-    SafrOutageReportPayload _ =>
-      (color: AppColors.warning, chip: 'REDE', name: name),
-    SafrUnknownPayload _ || null => (color: AppColors.warning, chip: '?', name: name),
+    SafrOutageReportPayload _ => (
+        color: AppColors.warning,
+        chip: 'REDE',
+        name: name
+      ),
+    SafrUnknownPayload _ || null => (
+        color: AppColors.warning,
+        chip: '?',
+        name: name
+      ),
   };
 }
 
@@ -147,6 +166,7 @@ String safrFrameSummary(SafrWireFrame f) {
       return [
         safrEventCodeName(p.eventCode, p.eventCodeRaw),
         if (p.tempTenths != null) '${(p.tempTenths! / 10).toStringAsFixed(1)}C',
+        if (p.humidityPct != null) 'rh:${p.humidityPct}%',
         if (p.smokeRaw != null) 'smk:${p.smokeRaw}',
         if (p.batteryPct != null) 'bat:${p.batteryPct}%',
         if (p.devSeq != null) 'ev:${p.devSeq}',
@@ -157,8 +177,7 @@ String safrFrameSummary(SafrWireFrame f) {
         if (p.rssiToParent != null) '${p.rssiToParent}dBm',
         if (p.dlHeard != null)
           'dl:${p.dlHeard}/${SafrHeartbeatPayload.dlHeardExpected}',
-        if (p.dlMap != null)
-          'map:${p.dlMap!.toRadixString(2).padLeft(8, '0')}',
+        if (p.dlMap != null) 'map:${p.dlMap!.toRadixString(2).padLeft(8, '0')}',
         if (p.batteryPct != null) 'bat:${p.batteryPct}%',
         if (p.tempTenths != null) '${(p.tempTenths! / 10).toStringAsFixed(1)}C',
         if (p.humidityPct != null) 'rh:${p.humidityPct}%',
@@ -230,6 +249,8 @@ String safrFrameSummary(SafrWireFrame f) {
     case SafrLabelTablePayload p:
       return '${p.kind.plural.toLowerCase()} ${p.page}/${p.pageCount} · '
           '${p.total} · rev ${p.rev}';
+    case SafrLimitTablePayload p:
+      return 'limites ${p.page}/${p.pageCount} · ${p.total} · rev ${p.rev}';
     case SafrOutageReportPayload p:
       return p.describe();
     case SafrUnknownPayload p:

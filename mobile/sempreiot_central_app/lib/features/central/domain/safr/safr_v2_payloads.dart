@@ -6,6 +6,7 @@ import 'safr_v2_frame.dart';
 
 part 'safr_ota_payloads.dart';
 part 'safr_ota_rollout_payloads.dart';
+part 'safr_limit_payloads.dart';
 
 /// Payload models and per-MSG_TYPE fixed-layout codecs.
 /// Layouts: docs/safr/protocol-safr-v3.md §7 (v2 §6 layouts decode-compatibly:
@@ -59,6 +60,14 @@ enum SafrEventCode {
   /// v3.16: humidity at saturation, a TROUBLE; cleared by RESTORE with
   /// FAULT_CODE [safrFaultCodeSensorWet].
   sensorWet(0x0E),
+
+  /// v3.17 (spec §7.1.2, §15.5): the user's limits — ALERTs, never an
+  /// alarm, never latched. Each clears with an EVENT of type OK carrying the
+  /// same code.
+  tempHigh(0x0F),
+  tempLow(0x10),
+  humidityHigh(0x11),
+  humidityLow(0x12),
   unknown(0xFF);
 
   const SafrEventCode(this.wire);
@@ -66,6 +75,19 @@ enum SafrEventCode {
 
   /// A heat alarm, whichever rule fired it.
   bool get isHeat => this == heatAlarm || this == heatRiseAlarm;
+
+  /// One of the user's limits (§15.5).
+  bool get isLimit => limitBit != 0;
+
+  /// This code's bit in a unit's active limit warnings
+  /// (`MeshDevices.limitWarnings`); 0 for a code that is not a limit.
+  int get limitBit => switch (this) {
+        tempHigh => safrLimitWarnTempHigh,
+        tempLow => safrLimitWarnTempLow,
+        humidityHigh => safrLimitWarnHumHigh,
+        humidityLow => safrLimitWarnHumLow,
+        _ => 0,
+      };
 
   static SafrEventCode fromWire(int v) => values.firstWhere(
         (e) => e.wire == v,
@@ -95,6 +117,28 @@ const safrFaultCodeSensorWet = 6;
 /// The fixed-temperature heat alarm, °C × 10 (§7.1.6): the line on the
 /// device screen's chart. The unit decides the alarm, never the central.
 const safrHeatAlarmTenths = 570;
+
+/// A unit's active limit warnings (v3.17 §15.6), one bit per code: set by
+/// its ALERT, cleared by its OK with the same code.
+const safrLimitWarnTempHigh = 0x01;
+const safrLimitWarnTempLow = 0x02;
+const safrLimitWarnHumHigh = 0x04;
+const safrLimitWarnHumLow = 0x08;
+
+/// CAPS (v3.17 §7.11): what a unit can do with the image it runs.
+abstract final class SafrCaps {
+  static const smoke = 0x0001;
+  static const temperature = 0x0002;
+  static const humidity = 0x0004;
+  static const sounder = 0x0008;
+  static const relay = 0x0010;
+  static const input = 0x0020;
+
+  /// The unit can take limits (§15.4): it states a temperature or a
+  /// humidity sensor. Null (not stated) = it cannot.
+  static bool takesLimits(int? caps) =>
+      caps != null && caps & (temperature | humidity) != 0;
+}
 
 enum SafrNodeRole {
   root(0),
@@ -132,6 +176,10 @@ enum SafrCommand {
   /// it leaves its parent and attaches to the board, which then tells the
   /// old root to yield. Never broadcast, never the board.
   rootTake(0x08),
+
+  /// v3.17 (spec §15.4): board → one unit, its effective limits. The tablet
+  /// never sends it.
+  setLimits(0x09),
 
   /// v3.1, POC round 1 (spec §7.6/§7.10): serial-link-only, board replies
   /// with INSTALLATION. Never relayed into the mesh.
@@ -196,7 +244,18 @@ enum SafrCommand {
   getLabels(0x22),
 
   /// Board-only: a unit's zone and endereçamento ids; never reaches the unit.
-  setDeviceIds(0x26);
+  setDeviceIds(0x26),
+
+  // ── v3.17 sensor limits (spec §15.3) ───────────────────────────────────
+
+  /// Board-only: create or replace the limits of one zone or one unit.
+  setLimit(0x27),
+
+  /// Board-only: delete them (a unit then follows its zone again).
+  delLimit(0x28),
+
+  /// Board-only: reply with LIMIT_TABLE pages.
+  getLimits(0x29);
 
   const SafrCommand(this.wire);
   final int wire;
@@ -217,7 +276,10 @@ enum SafrCommand {
         SafrCommand.setLabel ||
         SafrCommand.delLabel ||
         SafrCommand.getLabels ||
-        SafrCommand.setDeviceIds =>
+        SafrCommand.setDeviceIds ||
+        SafrCommand.setLimit ||
+        SafrCommand.delLimit ||
+        SafrCommand.getLimits =>
           true,
         _ => false,
       };
@@ -253,6 +315,12 @@ enum SafrAckDetail {
 
   /// v3.8: a label a unit (or a rule) still references.
   inUse(0x08),
+
+  /// v3.8: SOUND to a unit without a sounder.
+  noSounder(0x09),
+
+  /// v3.17: a limit for a sensor the unit does not have.
+  noSensor(0x0A),
   unknown(0xFF);
 
   const SafrAckDetail(this.wire);
@@ -274,6 +342,9 @@ enum SafrAckDetail {
         SafrAckDetail.unknownId =>
           'zona ou endereçamento desconhecido na placa',
         SafrAckDetail.inUse => 'ainda usado por um dispositivo',
+        SafrAckDetail.noSounder => 'o dispositivo não tem sirene',
+        SafrAckDetail.noSensor =>
+          'o dispositivo não tem sensor para esse limite',
         SafrAckDetail.unknown => 'motivo desconhecido',
       };
 }
@@ -302,6 +373,10 @@ abstract final class SafrDeviceFlags {
   static const pendingRename = 0x04;
   static const heardWhileRetired = 0x08;
   static const pendingDecommission = 0x10;
+
+  /// v3.17 (spec §15.4): the unit has not yet acknowledged its current
+  /// limits.
+  static const pendingLimits = 0x20;
 }
 
 // ── Payload models ───────────────────────────────────────────────
@@ -836,10 +911,15 @@ class SafrNameAnnouncePayload extends SafrV2Payload {
     this.productCode,
     this.hwRev,
     this.fwVersion,
+    this.caps,
   });
 
   final String name;
   final String zone;
+
+  /// v3.17 CAPS (spec §7.11), after FW: null when the frame does not carry
+  /// both bytes.
+  final int? caps;
 
   /// v3.2 optional trailing ROLE byte (spec §7.11); `unknown` when absent.
   final SafrNodeRole role;
@@ -881,12 +961,16 @@ class SafrNameAnnouncePayload extends SafrV2Payload {
       int? productCode;
       int? hwRev;
       String? fwVersion;
+      int? caps;
       if (off + 4 <= p.length) {
         final fwLen = p[off + 3];
         if (fwLen <= safrFwVersionMaxLen && off + 4 + fwLen <= p.length) {
           productCode = (p[off] << 8) | p[off + 1];
           hwRev = p[off + 2];
           fwVersion = _fwVersion(p.sublist(off + 4, off + 4 + fwLen));
+          // v3.17: CAPS only when both bytes are there.
+          final at = off + 4 + fwLen;
+          if (at + 2 <= p.length) caps = (p[at] << 8) | p[at + 1];
         }
       }
       return SafrNameAnnouncePayload(
@@ -896,6 +980,7 @@ class SafrNameAnnouncePayload extends SafrV2Payload {
         productCode: productCode,
         hwRev: hwRev,
         fwVersion: fwVersion,
+        caps: caps,
       );
     } on RangeError {
       return null;
@@ -911,13 +996,16 @@ class SafrNameAnnouncePayload extends SafrV2Payload {
     int? productCode,
     int hwRev = 0,
     String fwVersion = '',
+    int? caps,
   }) {
     final nameBytes = utf8.encode(name);
     final zoneBytes = utf8.encode(zone);
     assert(nameBytes.length <= 32);
     assert(zoneBytes.length <= 16);
-    // The v3.5 extension only exists after a ROLE byte (spec §7.11).
+    // The v3.5 extension only exists after a ROLE byte (spec §7.11), and
+    // v3.17 CAPS only after it.
     assert(productCode == null || role != null);
+    assert(caps == null || productCode != null);
     return Uint8List.fromList([
       nameBytes.length,
       ...nameBytes,
@@ -926,6 +1014,10 @@ class SafrNameAnnouncePayload extends SafrV2Payload {
       if (role != null) role.wire,
       if (role != null && productCode != null)
         ..._productFields(productCode, hwRev, fwVersion),
+      if (role != null && productCode != null && caps != null) ...[
+        (caps >> 8) & 0xFF,
+        caps & 0xFF,
+      ],
     ]);
   }
 }
@@ -1336,7 +1428,10 @@ abstract final class SafrGetDeviceTableArgs {
   /// v3.8 entry layout: product fields + zone id, endereçamento id, link.
   static const formatLabels = 2;
 
-  static Uint8List build({int page = 0, int format = formatLabels}) =>
+  /// v3.17 entry layout: format 2 + CAPS.
+  static const formatCaps = 3;
+
+  static Uint8List build({int page = 0, int format = formatCaps}) =>
       Uint8List.fromList([page & 0xFF, format & 0xFF]);
 
   static ({int page, int format})? parse(Uint8List p) => p.isEmpty
@@ -1359,6 +1454,7 @@ class SafrDeviceTableEntry {
     this.zoneId = 0,
     this.addressId = 0,
     this.linkKind = safrLinkMesh,
+    this.caps,
   });
 
   final String mac;
@@ -1382,6 +1478,13 @@ class SafrDeviceTableEntry {
   final int addressId;
   final int linkKind;
 
+  /// v3.17 CAPS (spec §7.11), present when the page says so (COUNT bit 5);
+  /// null otherwise. 0 = the unit has not stated it.
+  final int? caps;
+
+  /// v3.17: the unit has not yet acknowledged its current limits.
+  bool get pendingLimits => flags & SafrDeviceFlags.pendingLimits != 0;
+
   bool get seenEver => flags & SafrDeviceFlags.seenEver != 0;
   bool get annotated => flags & SafrDeviceFlags.annotated != 0;
   bool get pendingRename => flags & SafrDeviceFlags.pendingRename != 0;
@@ -1404,14 +1507,18 @@ class SafrDeviceTablePayload extends SafrV2Payload {
     required this.entries,
     this.hasProductFields = false,
     this.hasLabelFields = false,
+    this.hasCapsFields = false,
   });
 
   /// Bit 7 of the COUNT byte (v3.5): this page's entries carry the product
-  /// fields; bit 6 (v3.8): also the label ids and the link kind. The entry
-  /// count is the low 6 bits.
+  /// fields; bit 6 (v3.8): also the label ids and the link kind; bit 5
+  /// (v3.17): also CAPS. The entry count is the low 6 bits — the low 5 when
+  /// bit 5 is set (a page never holds more than 31 entries then).
   static const countProductFlag = 0x80;
   static const countLabelsFlag = 0x40;
+  static const countCapsFlag = 0x20;
   static const countMask = 0x3F;
+  static const countMaskCaps = 0x1F;
 
   final int page; // 1-based
   final int pageCount;
@@ -1424,6 +1531,10 @@ class SafrDeviceTablePayload extends SafrV2Payload {
   /// True for a v3.8 page (format 2): zone / endereçamento ids and link.
   final bool hasLabelFields;
 
+  /// True for a v3.17 page (format 3): CAPS after LINK. An older board
+  /// answers a format-3 request without it.
+  final bool hasCapsFields;
+
   bool get isLastPage => page >= pageCount;
 
   static SafrDeviceTablePayload? parse(Uint8List p) {
@@ -1435,7 +1546,11 @@ class SafrDeviceTablePayload extends SafrV2Payload {
       final countByte = r.u8();
       final hasProductFields = countByte & countProductFlag != 0;
       final hasLabelFields = countByte & countLabelsFlag != 0;
-      final count = countByte & countMask;
+      // Bit 5 means CAPS only with bits 6 and 7 (format 3 implies them); on
+      // a page without them it is part of a v3.2–v3.8 count.
+      final hasCapsFields =
+          hasLabelFields && hasProductFields && countByte & countCapsFlag != 0;
+      final count = countByte & (hasCapsFields ? countMaskCaps : countMask);
       final entries = <SafrDeviceTableEntry>[];
       for (var i = 0; i < count; i++) {
         final mac = safrMacToString(r.bytes(6));
@@ -1465,6 +1580,7 @@ class SafrDeviceTablePayload extends SafrV2Payload {
           addressId = r.u16();
           linkKind = r.u8();
         }
+        final caps = hasCapsFields ? r.u16() : null;
         entries.add(SafrDeviceTableEntry(
           mac: mac,
           role: role,
@@ -1478,6 +1594,7 @@ class SafrDeviceTablePayload extends SafrV2Payload {
           zoneId: zoneId,
           addressId: addressId,
           linkKind: linkKind,
+          caps: caps,
         ));
       }
       return SafrDeviceTablePayload(
@@ -1487,6 +1604,7 @@ class SafrDeviceTablePayload extends SafrV2Payload {
         entries: entries,
         hasProductFields: hasProductFields,
         hasLabelFields: hasLabelFields,
+        hasCapsFields: hasCapsFields,
       );
     } on FormatException {
       return null;
@@ -1502,12 +1620,17 @@ class SafrDeviceTablePayload extends SafrV2Payload {
     required List<SafrDeviceTableEntry> entries,
     bool productFields = false,
     bool labelFields = false,
+    bool capsFields = false,
   }) {
-    if (entries.length > countMask) {
-      throw ArgumentError('more than $countMask entries in one page');
+    final mask = capsFields ? countMaskCaps : countMask;
+    if (entries.length > mask) {
+      throw ArgumentError('more than $mask entries in one page');
     }
     if (labelFields && !productFields) {
       throw ArgumentError('the label fields imply the product fields');
+    }
+    if (capsFields && !labelFields) {
+      throw ArgumentError('CAPS implies the label fields');
     }
     final out = <int>[
       page & 0xFF,
@@ -1516,7 +1639,8 @@ class SafrDeviceTablePayload extends SafrV2Payload {
       total & 0xFF,
       entries.length |
           (productFields ? countProductFlag : 0) |
-          (labelFields ? countLabelsFlag : 0),
+          (labelFields ? countLabelsFlag : 0) |
+          (capsFields ? countCapsFlag : 0),
     ];
     for (final e in entries) {
       final age = e.lastSeenAgeS ?? 0xFFFF;
@@ -1539,6 +1663,12 @@ class SafrDeviceTablePayload extends SafrV2Payload {
           ..add((e.addressId >> 8) & 0xFF)
           ..add(e.addressId & 0xFF)
           ..add(e.linkKind & 0xFF);
+      }
+      if (capsFields) {
+        final caps = e.caps ?? 0;
+        out
+          ..add((caps >> 8) & 0xFF)
+          ..add(caps & 0xFF);
       }
     }
     return Uint8List.fromList(out);

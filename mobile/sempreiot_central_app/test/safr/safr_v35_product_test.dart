@@ -139,8 +139,7 @@ void main() {
       const extLen = 4 + 9;
       // Every cut inside the extension: 1..12 of its 13 bytes present.
       for (var keep = 1; keep < extLen; keep++) {
-        final cut = Uint8List.sublistView(
-            full, 0, full.length - extLen + keep);
+        final cut = Uint8List.sublistView(full, 0, full.length - extLen + keep);
         final p = SafrNameAnnouncePayload.parse(cut);
         expect(p, isNotNull, reason: 'keep=$keep');
         expect(p!.name, 'Sirene 1', reason: 'keep=$keep');
@@ -285,8 +284,8 @@ void main() {
     });
 
     test('an empty v3.5 page (COUNT = 0x80)', () {
-      final back = SafrDeviceTablePayload.parse(
-          Uint8List.fromList([1, 1, 0, 0, 0x80]))!;
+      final back =
+          SafrDeviceTablePayload.parse(Uint8List.fromList([1, 1, 0, 0, 0x80]))!;
       expect(back.hasProductFields, isTrue);
       expect(back.entries, isEmpty);
     });
@@ -309,9 +308,9 @@ void main() {
   });
 
   group('GET_DEVICE_TABLE args (CMD 0x18)', () {
-    test('always page + format (2 since v3.8; 1 on request)', () {
-      expect(SafrGetDeviceTableArgs.build(), [0, 2]);
-      expect(SafrGetDeviceTableArgs.build(page: 3), [3, 2]);
+    test('always page + format (3 since v3.17; 1 on request)', () {
+      expect(SafrGetDeviceTableArgs.build(), [0, 3]);
+      expect(SafrGetDeviceTableArgs.build(page: 3), [3, 3]);
       expect(
           SafrGetDeviceTableArgs.build(
               format: SafrGetDeviceTableArgs.formatProduct),
@@ -319,7 +318,7 @@ void main() {
       final cmd = SafrCommandPayload.build(
           cmd: SafrCommand.getDeviceTable,
           args: SafrGetDeviceTableArgs.build());
-      expect(cmd, [0x18, 2, 0, 2]);
+      expect(cmd, [0x18, 2, 0, 3]);
     });
 
     test('a request without the format byte reads as the v3.2 layout', () {

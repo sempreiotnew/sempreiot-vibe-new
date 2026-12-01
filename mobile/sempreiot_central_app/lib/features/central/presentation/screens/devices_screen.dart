@@ -27,6 +27,8 @@ class DevicesScreen extends ConsumerStatefulWidget {
 
   /// The temperature pill of a unit's card.
   static ValueKey<String> tempPillKey(String mac) => ValueKey('temp-pill-$mac');
+  static ValueKey<String> limitPillKey(String mac) =>
+      ValueKey('limit-pill-$mac');
 
   @override
   ConsumerState<DevicesScreen> createState() => _DevicesScreenState();
@@ -325,7 +327,8 @@ class _LabelFilter extends StatelessWidget {
       onSelected: onChanged,
       itemBuilder: (_) => [
         PopupMenuItem(value: 0, child: Text(all)),
-        for (final l in options) PopupMenuItem(value: l.id, child: Text(l.name)),
+        for (final l in options)
+          PopupMenuItem(value: l.id, child: Text(l.name)),
       ],
       child: Material(
         color: selected ? color.withValues(alpha: 0.16) : context.surfaceColor,
@@ -575,6 +578,18 @@ class _CardFooter extends StatelessWidget {
               color: tempPillColor(context, tempState),
             ),
           );
+    // A crossed user limit (protocol §15.6): amber, never the alarm red. The
+    // first one, and how many more.
+    final warnings = limitWarningList(node.limitWarnings);
+    final limit = warnings.isEmpty
+        ? null
+        : LimitWarningPill(
+            warnings.length == 1
+                ? warnings.first
+                : '${warnings.first} +${warnings.length - 1}',
+            key: DevicesScreen.limitPillKey(node.mac),
+            compact: true,
+          );
     if (!node.online) {
       final silent = _Pill(
         icon: Icons.schedule_rounded,
@@ -586,7 +601,7 @@ class _CardFooter extends StatelessWidget {
         alignment: WrapAlignment.center,
         spacing: 6,
         runSpacing: 4,
-        children: [silent, temp],
+        children: [silent, temp, if (limit != null) limit],
       );
     }
     return Wrap(
@@ -610,6 +625,7 @@ class _CardFooter extends StatelessWidget {
                 : context.textSecondary,
           ),
         if (temp != null) temp,
+        if (limit != null) limit,
       ],
     );
   }

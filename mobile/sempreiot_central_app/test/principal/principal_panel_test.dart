@@ -98,6 +98,7 @@ void main() {
         alarmLatchedAt: now.subtract(const Duration(minutes: 2)),
         boardFlags: 0,
         sensorWet: 0,
+        limitWarnings: 0,
       );
 
   const tiles = [

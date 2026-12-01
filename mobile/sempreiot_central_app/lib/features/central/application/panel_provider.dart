@@ -64,7 +64,13 @@ String _unitName(TopologyNode n) => n.name?.isNotEmpty == true
 
 /// An event in words. [tempTenths]: the EVENT's own TEMP — a heat alarm
 /// says the reading that fired it; [faultCode]: what a RESTORE says cleared.
-String _eventWords(SafrEventCode code, {int? tempTenths, int? faultCode}) =>
+/// [cleared]: an EVENT of type OK — for a limit code (v3.17 §15.5) the end
+/// of that warning.
+String _eventWords(SafrEventCode code,
+        {int? tempTenths,
+        int? humidityPct,
+        int? faultCode,
+        bool cleared = false}) =>
     switch (code) {
       SafrEventCode.none => 'estado normal',
       SafrEventCode.smokeAlarm => 'alarme de fumaça',
@@ -85,6 +91,16 @@ String _eventWords(SafrEventCode code, {int? tempTenths, int? faultCode}) =>
           ? 'sensor não está mais molhado'
           : 'voltou ao normal',
       SafrEventCode.rfInterference => 'interferência de rádio',
+      // "temperatura alta — 31,2 °C" / "temperatura normal de novo — 29,0 °C"
+      // (v3.17 §15.6): a warning, never an alarm.
+      SafrEventCode.tempHigh ||
+      SafrEventCode.tempLow ||
+      SafrEventCode.humidityHigh ||
+      SafrEventCode.humidityLow =>
+        _uncapitalized(limitEventWords(code,
+            cleared: cleared,
+            tempTenths: tempTenths,
+            humidityPct: humidityPct)!),
       SafrEventCode.unknown => 'evento desconhecido',
     };
 
@@ -138,7 +154,9 @@ MirrorPanelEvent? panelEventOf(
     final words = _eventWords(
       SafrEventCode.fromWire(row.eventCode!),
       tempTenths: (detail['temp_tenths'] as num?)?.toInt(),
+      humidityPct: (detail['humidity_pct'] as num?)?.toInt(),
       faultCode: (detail['fault_code'] as num?)?.toInt(),
+      cleared: row.eventType == SafrEventType.okRestore.wire,
     );
     text = '$who — $words';
   } else {

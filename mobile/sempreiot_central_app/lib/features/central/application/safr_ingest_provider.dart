@@ -13,6 +13,7 @@ import 'central_installation_provider.dart';
 import 'ota_board_events_provider.dart';
 import 'ota_rollout_events_provider.dart';
 import 'board_sync_provider.dart';
+import 'sensor_limits_provider.dart';
 import 'safr_downlink_provider.dart';
 import 'safr_traffic_provider.dart';
 import 'serial_link_provider.dart';
@@ -52,7 +53,14 @@ class SafrIngestService {
     this.onOtaBoardEvent,
     this.onOtaRolloutEvent,
     this.onDeviceTableSynced,
+    this.onPendingLimitsChanged,
   });
+
+  /// v3.17 (spec §15.4): a unit's PENDING_LIMITS flag changed in the
+  /// board's DEVICE_TABLE — every change, in the order the pages came. The
+  /// limit save follows it to tell "enviando aos detectores" from
+  /// "confirmado pelos detectores" without ever skipping a step.
+  final void Function(String mac, bool pending)? onPendingLimitsChanged;
 
   /// The board's DEVICE_TABLE arrived complete (its last page): every MAC
   /// it lists. Ends a "Sincronizar com a placa" (board_sync_provider).
@@ -214,6 +222,14 @@ class SafrIngestService {
     if (frame.msgType == SafrMsgType.labelTable &&
         frame.payload is SafrLabelTablePayload) {
       await _handleLabelTable(frame.payload as SafrLabelTablePayload);
+      return;
+    }
+
+    // v3.17 (spec §15.3): the board's limit table, every page after a
+    // SET_LIMIT / DEL_LIMIT / GET_LIMITS — its own reply.
+    if (frame.msgType == SafrMsgType.limitTable &&
+        frame.payload is SafrLimitTablePayload) {
+      await _handleLimitTable(frame.payload as SafrLimitTablePayload, now);
       return;
     }
 
@@ -435,11 +451,17 @@ class SafrIngestService {
   /// alarm is held (the newest ALARM's code and reading) and whether its
   /// sensor is wet — SENSOR_WET until the RESTORE that carries FAULT_CODE 6
   /// (protocol §7.1.4: a TROUBLE is cleared by the matching RESTORE).
-  static ({int? alarmCode, int? alarmTemp, int sensorWet}) _eventState(
+  ///
+  /// v3.17 (§15.6): the user's limits — a bit set by the ALERT of a limit
+  /// code, cleared by the EVENT of type OK with the same code. Never
+  /// latched, never touched by a RESET.
+  static ({int? alarmCode, int? alarmTemp, int sensorWet, int limitWarnings})
+      _eventState(
     SafrEventPayload p, {
     required int? alarmCode,
     required int? alarmTemp,
     required int sensorWet,
+    required int limitWarnings,
   }) {
     if (p.eventType == SafrEventType.alarm) {
       alarmCode = p.eventCodeRaw;
@@ -452,7 +474,20 @@ class SafrIngestService {
         p.faultCode == safrFaultCodeSensorWet) {
       sensorWet = 0;
     }
-    return (alarmCode: alarmCode, alarmTemp: alarmTemp, sensorWet: sensorWet);
+    final bit = p.eventCode.limitBit;
+    if (bit != 0) {
+      if (p.eventType == SafrEventType.alert) {
+        limitWarnings |= bit;
+      } else if (p.eventType == SafrEventType.okRestore) {
+        limitWarnings &= ~bit;
+      }
+    }
+    return (
+      alarmCode: alarmCode,
+      alarmTemp: alarmTemp,
+      sensorWet: sensorWet,
+      limitWarnings: limitWarnings,
+    );
   }
 
   Future<bool> _isDuplicateEvent(String mac, int? devSeq) async {
@@ -485,6 +520,19 @@ class SafrIngestService {
     var alarmCode = existing?.alarmCode;
     var alarmTemp = existing?.alarmTempTenths;
     var sensorWet = existing?.sensorWet ?? 0;
+    var limitWarnings = existing?.limitWarnings ?? 0;
+    var caps = existing?.caps;
+    // v3.17 (§15.5): a mains unit keeps its limit states in RAM — once it
+    // restarted it starts "inside" and will never send the OK of a warning
+    // it held before. A battery unit wakes as a new boot every minute and
+    // keeps them in RTC memory: its BOOT_CTR says nothing here. (An EVENT
+    // that is the new boot's first frame still sets its own bit below.)
+    if (existing != null &&
+        existing.lastBootCtr != 0 &&
+        frame.bootCtr != existing.lastBootCtr &&
+        existing.role != SafrNodeRole.leaf.wire) {
+      limitWarnings = 0;
+    }
 
     switch (payload) {
       case SafrHeartbeatPayload p:
@@ -539,10 +587,14 @@ class SafrIngestService {
         // back a cause a newer alarm replaced, nor a trouble already cleared.
         if (latches || !duplicate) {
           final s = _eventState(p,
-              alarmCode: alarmCode, alarmTemp: alarmTemp, sensorWet: sensorWet);
+              alarmCode: alarmCode,
+              alarmTemp: alarmTemp,
+              sensorWet: sensorWet,
+              limitWarnings: limitWarnings);
           alarmCode = s.alarmCode;
           alarmTemp = s.alarmTemp;
           sensorWet = s.sensorWet;
+          limitWarnings = s.limitWarnings;
         }
       default:
         break;
@@ -571,6 +623,9 @@ class SafrIngestService {
         hwRev = _knownHwRev(p.hwRev);
         fwVersion = _knownFw(p.fwVersion) ?? fwVersion;
       }
+      // v3.17 CAPS: the unit's own word when it says it; an announce
+      // without it (older firmware) leaves what the board's table said.
+      if (p.caps != null) caps = p.caps;
     }
     // Spec §13.4: an OTA_RESULT's VERSION is what the unit runs NOW — the
     // new image, or the old one after a rollback. A leaf says its name only
@@ -612,6 +667,8 @@ class SafrIngestService {
             alarmCode: Value(alarmCode),
             alarmTempTenths: Value(alarmTemp),
             sensorWet: Value(sensorWet),
+            caps: Value(caps),
+            limitWarnings: Value(limitWarnings),
           ),
         );
   }
@@ -639,10 +696,13 @@ class SafrIngestService {
       alarmLatched = 1;
       alarmLatchedAt = now;
     }
+    // A replayed limit warning is of then, not of now (§15.6): the unit's
+    // warnings are left as the live frames set them.
     final s = _eventState(p,
         alarmCode: existing?.alarmCode,
         alarmTemp: existing?.alarmTempTenths,
-        sensorWet: existing?.sensorWet ?? 0);
+        sensorWet: existing?.sensorWet ?? 0,
+        limitWarnings: existing?.limitWarnings ?? 0);
 
     await db.into(db.meshDevices).insertOnConflictUpdate(
           MeshDevicesCompanion(
@@ -669,6 +729,8 @@ class SafrIngestService {
             alarmCode: Value(s.alarmCode),
             alarmTempTenths: Value(s.alarmTemp),
             sensorWet: Value(s.sensorWet),
+            caps: Value(existing?.caps),
+            limitWarnings: Value(existing?.limitWarnings ?? 0),
           ),
         );
   }
@@ -710,6 +772,8 @@ class SafrIngestService {
               productCode: Value(existing?.productCode),
               hwRev: Value(existing?.hwRev),
               fwVersion: Value(existing?.fwVersion),
+              caps: Value(existing?.caps),
+              limitWarnings: Value(existing?.limitWarnings ?? 0),
             ),
           );
     }
@@ -749,6 +813,8 @@ class SafrIngestService {
             ..where((t) => t.mac.equals(e.mac)))
           .getSingleOrNull();
       final live = existing != null && existing.registryState != 'enrolled';
+      final wasPending =
+          (existing?.boardFlags ?? 0) & SafrDeviceFlags.pendingLimits != 0;
       await db.into(db.meshDevices).insertOnConflictUpdate(
             MeshDevicesCompanion(
               mac: Value(e.mac),
@@ -789,8 +855,17 @@ class SafrIngestService {
                   page.hasLabelFields ? e.addressId : existing?.addressId),
               linkKind: Value(
                   page.hasLabelFields ? e.linkKind : existing?.linkKind ?? 0),
+              // v3.17 (format 3): the board's CAPS; 0 there is "not
+              // stated" — what the unit itself announced stays. An older
+              // page leaves what this tablet holds.
+              caps: Value(
+                  page.hasCapsFields && e.caps != 0 ? e.caps : existing?.caps),
+              limitWarnings: Value(existing?.limitWarnings ?? 0),
             ),
           );
+      if (e.pendingLimits != wasPending) {
+        onPendingLimitsChanged?.call(e.mac, e.pendingLimits);
+      }
     }
     if (page.isLastPage) {
       final listed = Set.of(_tableSeen);
@@ -815,6 +890,31 @@ class SafrIngestService {
       _labelPages.remove(page.kind);
       await db.replaceLabels(page.kind.wire, gathered);
     }
+  }
+
+  /// LIMIT_TABLE pages, gathered until the last; the tablet's copy then
+  /// becomes exactly the board's table, with its REV (spec §15.3).
+  final _limitPages = <SafrLimit>[];
+
+  Future<void> _handleLimitTable(
+      SafrLimitTablePayload page, DateTime now) async {
+    if (page.page <= 1) _limitPages.clear();
+    _limitPages.addAll(page.limits);
+    if (!page.isLastPage) return;
+    final rows = [
+      for (final l in _limitPages)
+        SensorLimitsCompanion.insert(
+          scope: l.scope.wire,
+          ref: l.scope == SafrLimitScope.zone ? '${l.zoneId}' : l.mac!,
+          flags: l.values.flags,
+          tMinTenths: l.values.tMinTenths,
+          tMaxTenths: l.values.tMaxTenths,
+          hMin: l.values.hMin,
+          hMax: l.values.hMax,
+        ),
+    ];
+    _limitPages.clear();
+    await db.replaceSensorLimits(page.rev, rows, now);
   }
 
   Future<int> _insertEvent({
@@ -980,6 +1080,8 @@ final safrIngestProvider = Provider<SafrIngestService>((ref) {
     onAckReceived: (ack, src) => downlink.handleAck(ack, srcMac: src),
     onDeviceTableSynced: (listed) =>
         ref.read(boardSyncProvider.notifier).tableArrived(listed),
+    onPendingLimitsChanged: (mac, pending) =>
+        ref.read(limitSaveProvider.notifier).pendingLimitsChanged(mac, pending),
     onJournalData: downlink.handleJournalData,
     onTraffic: (mac, severity, parentMac, msgType, eventCode, uptimeS, bootCtr,
             boardRssi) =>

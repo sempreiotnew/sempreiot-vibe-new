@@ -7,7 +7,8 @@ import 'package:sempreiot_central_app/features/central/domain/safr/safr_v2_paylo
 /// a unit's ids in DEVICE_TABLE format 2, and the reserved zone slot.
 void main() {
   group('LABEL_TABLE (0x16, §14.2)', () {
-    test('page layout: KIND ‖ PAGE ‖ PAGE_COUNT ‖ TOTAL ‖ REV ‖ COUNT ‖ entries',
+    test(
+        'page layout: KIND ‖ PAGE ‖ PAGE_COUNT ‖ TOTAL ‖ REV ‖ COUNT ‖ entries',
         () {
       final bytes = SafrLabelTablePayload.build(
         kind: SafrLabelKind.zone,
@@ -40,10 +41,12 @@ void main() {
           Uint8List.fromList([2, 1, 1, 0, 0, 0, 0, 0]))!;
       expect(empty.kind, SafrLabelKind.address);
       expect(empty.labels, isEmpty);
-      expect(SafrLabelTablePayload.parse(
+      expect(
+          SafrLabelTablePayload.parse(
               Uint8List.fromList([3, 1, 1, 0, 0, 0, 0, 0])),
           isNull);
-      expect(SafrLabelTablePayload.parse(
+      expect(
+          SafrLabelTablePayload.parse(
               Uint8List.fromList([1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 40])),
           isNull,
           reason: 'a name longer than 32 bytes');
@@ -135,7 +138,11 @@ void main() {
 
     test('a v3.5 page reads ids as 0 and link as mesh', () {
       final bytes = SafrDeviceTablePayload.build(
-          page: 1, pageCount: 1, total: 1, entries: const [a], productFields: true);
+          page: 1,
+          pageCount: 1,
+          total: 1,
+          entries: const [a],
+          productFields: true);
       final e = SafrDeviceTablePayload.parse(bytes)!.entries.single;
       expect(e.zoneId, 0);
       expect(e.addressId, 0);
@@ -150,14 +157,20 @@ void main() {
       // A pre-v3.8 board that still puts a string there is parsed the same.
       final legacy = Uint8List.fromList([
         ...bytes.sublist(0, 5 + 6 + 3 + 2 + 1 + 8),
-        1, 0x54,
+        1,
+        0x54,
       ]);
       expect(SafrDeviceTablePayload.parse(legacy)!.entries.single.name,
           'Sirene 1');
     });
 
-    test('format byte of GET_DEVICE_TABLE defaults to 2', () {
-      expect(SafrGetDeviceTableArgs.build(), [0, 2]);
+    test('format byte of GET_DEVICE_TABLE: 3 by default since v3.17, 2 asked',
+        () {
+      expect(SafrGetDeviceTableArgs.build(), [0, 3]);
+      expect(
+          SafrGetDeviceTableArgs.build(
+              format: SafrGetDeviceTableArgs.formatLabels),
+          [0, 2]);
       expect(SafrGetDeviceTableArgs.parse(Uint8List.fromList([0, 2])),
           (page: 0, format: 2));
     });

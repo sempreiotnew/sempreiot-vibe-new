@@ -17,7 +17,9 @@ import 'package:sempreiot_central_app/features/central/application/ota_push_stat
 import 'package:sempreiot_central_app/features/central/application/panel_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/safr_ingest_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/safr_traffic_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/sensor_limits_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/topology_provider.dart';
+import 'package:sempreiot_central_app/features/central/domain/limits/sensor_limits.dart';
 import 'package:sempreiot_central_app/features/central/domain/readings/temp_reading.dart';
 import 'package:sempreiot_central_app/features/central/domain/safr/safr_encoder.dart';
 import 'package:sempreiot_central_app/features/central/domain/safr/safr_v2_frame.dart';
@@ -458,6 +460,7 @@ void main() {
                 alarmLatched: 1,
                 boardFlags: 0,
                 sensorWet: 1,
+                limitWarnings: 0,
               ),
             ])),
         localPanelEventsProvider.overrideWith((ref, limit) => const []),
@@ -738,6 +741,8 @@ void main() {
           safrTrafficProvider.overrideWithValue(SafrTrafficBus()),
           otaPushViewProvider.overrideWithValue(const OtaPushState()),
           labelIndexProvider.overrideWithValue(const LabelIndex.empty()),
+          // The limit table as a value too (protocol §15, its own tests).
+          limitTableProvider.overrideWithValue(const LimitTable.unknown()),
           deviceChartProvider.overrideWith((ref, mac) => Stream.value(chart)),
           deviceChartAllProvider
               .overrideWith((ref, mac) => Stream.value(chart)),

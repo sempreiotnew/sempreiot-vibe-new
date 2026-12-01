@@ -173,3 +173,56 @@ String? heatAlarmWords(SafrEventCode code, int? tempTenths) {
 
 /// The humidity trouble (SENSOR_WET), in words.
 const sensorWetWords = 'Sensor molhado';
+
+/// A user's limit crossed (protocol §7.1.2 0x0F–0x12, §15.6), in words:
+/// "Temperatura alta". Null for a code that is not a limit. A warning, never
+/// an alarm.
+String? limitWarningWords(SafrEventCode code) => switch (code) {
+      SafrEventCode.tempHigh => 'Temperatura alta',
+      SafrEventCode.tempLow => 'Temperatura baixa',
+      SafrEventCode.humidityHigh => 'Umidade alta',
+      SafrEventCode.humidityLow => 'Umidade baixa',
+      _ => null,
+    };
+
+/// The OK that ends it (same code, §15.5): "Temperatura normal de novo".
+String? limitClearedWords(SafrEventCode code) => switch (code) {
+      SafrEventCode.tempHigh ||
+      SafrEventCode.tempLow =>
+        'Temperatura normal de novo',
+      SafrEventCode.humidityHigh ||
+      SafrEventCode.humidityLow =>
+        'Umidade normal de novo',
+      _ => null,
+    };
+
+/// The line of an event of a limit code, with the reading it carried:
+/// "Temperatura alta — 31,2 °C", "Umidade normal de novo — 64 %". Null for
+/// a code that is not a limit.
+String? limitEventWords(
+  SafrEventCode code, {
+  required bool cleared,
+  int? tempTenths,
+  int? humidityPct,
+}) {
+  final words = cleared ? limitClearedWords(code) : limitWarningWords(code);
+  if (words == null) return null;
+  final humidity =
+      code == SafrEventCode.humidityHigh || code == SafrEventCode.humidityLow;
+  final reading = humidity
+      ? (humidityPct == null ? null : humidityText(humidityPct))
+      : (tempTenths == null ? null : tempText(tempTenths));
+  return reading == null ? words : '$words — $reading';
+}
+
+/// The active limit warnings of a unit (`MeshDevices.limitWarnings` bits),
+/// in words, temperature first.
+List<String> limitWarningList(int bits) => [
+      for (final code in const [
+        SafrEventCode.tempHigh,
+        SafrEventCode.tempLow,
+        SafrEventCode.humidityHigh,
+        SafrEventCode.humidityLow,
+      ])
+        if (bits & code.limitBit != 0) limitWarningWords(code)!,
+    ];

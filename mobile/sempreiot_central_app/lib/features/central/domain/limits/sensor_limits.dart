@@ -1,0 +1,270 @@
+import '../safr/safr_v2_payloads.dart';
+
+// The user's sensor limits (protocol §15, v3.17; phase 4 brief §9.2, §9.4):
+// the board's table as the tablet holds it, what a unit's effective limits
+// are, the rules of the editor's −/+ and the words of a save's progress.
+// Pure: no Flutter, no database — tested on their own.
+
+/// What an entry of the limit table is for: a zone's default or one unit's
+/// own limits.
+class LimitTarget {
+  const LimitTarget.zone(int this.zoneId) : mac = null;
+  const LimitTarget.unit(String this.mac) : zoneId = null;
+
+  final int? zoneId;
+  final String? mac;
+
+  bool get isZone => zoneId != null;
+
+  SafrLimitScope get scope =>
+      isZone ? SafrLimitScope.zone : SafrLimitScope.unit;
+
+  /// The record the board would hold for [values].
+  SafrLimit limit(SafrLimitValues values) =>
+      isZone ? SafrLimit.zone(zoneId!, values) : SafrLimit.unit(mac!, values);
+
+  @override
+  bool operator ==(Object other) =>
+      other is LimitTarget && other.zoneId == zoneId && other.mac == mac;
+
+  @override
+  int get hashCode => Object.hash(zoneId, mac);
+
+  @override
+  String toString() => isZone ? 'zone:$zoneId' : 'unit:$mac';
+}
+
+/// The board's limit table as it last sent it (LIMIT_TABLE, §15.3). Never
+/// what was typed: an entry is here only once the board said so.
+class LimitTable {
+  const LimitTable({
+    this.rev,
+    this.zones = const {},
+    this.units = const {},
+  });
+
+  /// Nothing received from the board yet.
+  const LimitTable.unknown()
+      : rev = null,
+        zones = const {},
+        units = const {};
+
+  /// The table's revision; null = the board never sent one (an older board,
+  /// or not asked yet).
+  final int? rev;
+  final Map<int, SafrLimitValues> zones;
+  final Map<String, SafrLimitValues> units;
+
+  bool get known => rev != null;
+
+  SafrLimitValues? of(LimitTarget t) =>
+      t.isZone ? zones[t.zoneId] : units[t.mac];
+
+  /// A unit's effective limits (§15.1): its own entry, else its zone's,
+  /// else none. Switched-off pairs are kept as stored.
+  SafrLimitValues? effective(String mac, int? zoneId) =>
+      units[mac] ?? (zoneId == null || zoneId == 0 ? null : zones[zoneId]);
+
+  /// The board holds exactly [values] for [t] (null = holds no entry).
+  bool holds(LimitTarget t, SafrLimitValues? values) => of(t) == values;
+}
+
+// ── Editor rules (§15.2) ───────────────────────────────────────────────────
+
+/// One step of the temperature −/+: 1 °C.
+const limitTempStepTenths = 10;
+
+/// One step of the humidity −/+: 1 %.
+const limitHumStep = 1;
+
+/// The −/+ of the editor: every value stays inside §15.2 — the range of the
+/// pair and its distance to the other value of the pair.
+extension LimitSteps on SafrLimitValues {
+  SafrLimitValues stepTempMin(int steps) => copyWith(
+        tMinTenths: _clamp(tMinTenths + steps * limitTempStepTenths,
+            safrLimitTempLoTenths, tMaxTenths - safrLimitTempGapTenths),
+      );
+
+  SafrLimitValues stepTempMax(int steps) => copyWith(
+        tMaxTenths: _clamp(tMaxTenths + steps * limitTempStepTenths,
+            tMinTenths + safrLimitTempGapTenths, safrLimitTempHiTenths),
+      );
+
+  SafrLimitValues stepHumMin(int steps) => copyWith(
+        hMin: _clamp(hMin + steps * limitHumStep, safrLimitHumLo,
+            hMax - safrLimitHumGap),
+      );
+
+  SafrLimitValues stepHumMax(int steps) => copyWith(
+        hMax: _clamp(hMax + steps * limitHumStep, hMin + safrLimitHumGap,
+            safrLimitHumHi),
+      );
+
+  bool get canLowerTempMin => tMinTenths > safrLimitTempLoTenths;
+  bool get canRaiseTempMin => tMinTenths < tMaxTenths - safrLimitTempGapTenths;
+  bool get canLowerTempMax => tMaxTenths > tMinTenths + safrLimitTempGapTenths;
+  bool get canRaiseTempMax => tMaxTenths < safrLimitTempHiTenths;
+  bool get canLowerHumMin => hMin > safrLimitHumLo;
+  bool get canRaiseHumMin => hMin < hMax - safrLimitHumGap;
+  bool get canLowerHumMax => hMax > hMin + safrLimitHumGap;
+  bool get canRaiseHumMax => hMax < safrLimitHumHi;
+
+  /// Values a stored entry may carry outside the rules (a switched-off pair
+  /// is not checked, §15.2) brought inside them, so switching it on sends
+  /// something the board takes.
+  SafrLimitValues normalised() {
+    var tMin = _clamp(tMinTenths, safrLimitTempLoTenths,
+        safrLimitTempHiTenths - safrLimitTempGapTenths);
+    final tMax = _clamp(
+        tMaxTenths, tMin + safrLimitTempGapTenths, safrLimitTempHiTenths);
+    tMin = _clamp(tMin, safrLimitTempLoTenths, tMax - safrLimitTempGapTenths);
+    var hMn = _clamp(hMin, safrLimitHumLo, safrLimitHumHi - safrLimitHumGap);
+    final hMx = _clamp(hMax, hMn + safrLimitHumGap, safrLimitHumHi);
+    hMn = _clamp(hMn, safrLimitHumLo, hMx - safrLimitHumGap);
+    return copyWith(tMinTenths: tMin, tMaxTenths: tMax, hMin: hMn, hMax: hMx);
+  }
+}
+
+int _clamp(int v, int lo, int hi) => v < lo ? lo : (v > hi ? hi : v);
+
+/// "18–30 °C · 20–70 %", or "sem limites, só incêndio".
+String limitSummary(SafrLimitValues? v) {
+  if (v == null || v.isOff) return 'sem limites, só incêndio';
+  return [
+    if (v.tempOn)
+      '${limitTempText(v.tMinTenths)}–${limitTempText(v.tMaxTenths)} °C',
+    if (v.humOn) '${v.hMin}–${v.hMax} %',
+  ].join(' · ');
+}
+
+/// A limit's temperature without the unit: "18", "-1,5".
+String limitTempText(int tenths) {
+  if (tenths % 10 == 0) return '${tenths ~/ 10}';
+  final sign = tenths < 0 ? '-' : '';
+  final abs = tenths.abs();
+  return '$sign${abs ~/ 10},${abs % 10}';
+}
+
+// ── A save and its confirmations (brief §9.2 item 5) ───────────────────────
+
+/// Where a save stands — read only from what came back: the board's ACK,
+/// the LIMIT_TABLE it sent and the units' PENDING_LIMITS flags.
+enum LimitSavePhase {
+  /// Sent; the LIMIT_TABLE holding it has not come back.
+  sending,
+
+  /// The board refused it (its ACK said ERROR).
+  refused,
+
+  /// The board never answered.
+  noAnswer,
+
+  /// The table that came back holds it; the units are taking it.
+  units,
+
+  /// The table holds it and every unit that takes it acknowledged it (or
+  /// no unit takes it).
+  done,
+}
+
+class LimitSaveStatus {
+  const LimitSaveStatus({
+    required this.phase,
+    this.unitsDone = 0,
+    this.unitsTotal = 0,
+    this.batteryWaiting = false,
+    this.at,
+    this.refusal,
+  });
+
+  final LimitSavePhase phase;
+  final int unitsDone;
+  final int unitsTotal;
+
+  /// A battery unit still has to take it (it does on its next wake).
+  final bool batteryWaiting;
+
+  /// When the last confirmation arrived (the board's table, or the last
+  /// unit).
+  final DateTime? at;
+
+  /// Why the board refused.
+  final String? refusal;
+
+  bool get pending =>
+      phase == LimitSavePhase.sending || phase == LimitSavePhase.units;
+  bool get failed =>
+      phase == LimitSavePhase.refused || phase == LimitSavePhase.noAnswer;
+
+  /// The status line.
+  String text({bool deleting = false}) {
+    String clock(DateTime t) {
+      final l = t.toLocal();
+      return '${l.hour.toString().padLeft(2, '0')}:'
+          '${l.minute.toString().padLeft(2, '0')}';
+    }
+
+    final when = at == null ? '' : ' · ${clock(at!)}';
+    return switch (phase) {
+      LimitSavePhase.sending => 'Enviando à Central…',
+      LimitSavePhase.refused =>
+        'A Central recusou${refusal == null ? '' : ': $refusal'}.',
+      LimitSavePhase.noAnswer =>
+        'A Central não respondeu. Verifique o cabo USB e tente de novo.',
+      LimitSavePhase.units => 'Confirmado pela Central · enviando aos '
+          'detectores ($unitsDone de $unitsTotal)'
+          '${batteryWaiting ? ' · bateria recebe ao acordar, até 60 s' : ''}',
+      LimitSavePhase.done => unitsTotal == 0
+          ? 'Confirmado pela Central$when'
+          : 'Confirmado pela Central e '
+              '${unitsTotal == 1 ? 'pelo detector' : 'pelos $unitsTotal detectores'}'
+              '$when',
+    };
+  }
+}
+
+/// One unit an entry reaches, as the screen knows it.
+class LimitUnit {
+  const LimitUnit({
+    required this.mac,
+    required this.pendingLimits,
+    this.battery = false,
+    this.inBoardTable = true,
+  });
+
+  final String mac;
+
+  /// Its PENDING_LIMITS flag as the board last said (§7.12).
+  final bool pendingLimits;
+  final bool battery;
+
+  /// The board lists it (DEVICE_TABLE): its flag means something.
+  final bool inBoardTable;
+}
+
+/// Where an entry stands when no save of this session is in flight: from
+/// the table and the units' flags alone. Null = nothing to say (no entry,
+/// no unit waiting).
+LimitSaveStatus? limitRestingStatus({
+  required bool held,
+  required List<LimitUnit> units,
+}) {
+  final listed = [
+    for (final u in units)
+      if (u.inBoardTable) u
+  ];
+  final waiting = [
+    for (final u in listed)
+      if (u.pendingLimits) u
+  ];
+  if (waiting.isNotEmpty) {
+    return LimitSaveStatus(
+      phase: LimitSavePhase.units,
+      unitsDone: listed.length - waiting.length,
+      unitsTotal: listed.length,
+      batteryWaiting: waiting.any((u) => u.battery),
+    );
+  }
+  if (!held) return null;
+  return LimitSaveStatus(phase: LimitSavePhase.done, unitsTotal: listed.length);
+}

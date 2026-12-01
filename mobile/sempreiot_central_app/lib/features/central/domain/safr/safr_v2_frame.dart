@@ -78,6 +78,9 @@ enum SafrMsgType {
   /// v3.14 (spec §7.17): a mains unit that had no path to the central
   /// says, once it is back, how long, how it began and what it took.
   outageReport(0x19),
+
+  /// v3.17 (spec §15.3): the board's sensor-limit table, paged, serial only.
+  limitTable(0x1A),
   unknown(0x00);
 
   const SafrMsgType(this.wire);
@@ -304,6 +307,7 @@ SafrWireFrame parseSafrWireFrame(
     SafrMsgType.otaRollout => SafrOtaRolloutPayload.parse(plaintext),
     SafrMsgType.labelTable => SafrLabelTablePayload.parse(plaintext),
     SafrMsgType.outageReport => SafrOutageReportPayload.parse(plaintext),
+    SafrMsgType.limitTable => SafrLimitTablePayload.parse(plaintext),
     SafrMsgType.unknown => SafrUnknownPayload(plaintext),
   };
 

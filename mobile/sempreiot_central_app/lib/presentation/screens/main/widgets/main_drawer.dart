@@ -20,6 +20,7 @@ import '../../../../features/central/presentation/screens/device_update_screen.d
 import '../../../../features/central/domain/safr/safr_v2_payloads.dart';
 import '../../../../features/central/presentation/screens/labels_screen.dart';
 import '../../../../features/central/presentation/screens/serial_logs_screen.dart';
+import '../../../../features/central/presentation/screens/system_config_screen.dart';
 import '../../../../features/installation/presentation/screens/installations_screen.dart';
 import '../../../../features/storage/presentation/screens/storage_screen.dart';
 import '../main_tab.dart';
@@ -162,17 +163,17 @@ class MainDrawer extends ConsumerWidget {
                           );
                         },
                       ),
-                      // The board's zone / endereçamento tables (protocol
-                      // §14.1): the names behind every unit's ids.
+                      // What the Central keeps and runs (phase 4 brief
+                      // §9.4): its zones (protocol §14.1) and the sensor
+                      // limits (§15).
                       _DrawerItem(
-                        icon: Icons.account_tree_outlined,
-                        label: 'Zonas',
+                        icon: Icons.tune_rounded,
+                        label: 'Configuração do sistema',
                         onTap: () {
                           Navigator.pop(context);
                           Navigator.of(context).push(
                             MaterialPageRoute(
-                              builder: (_) =>
-                                  const LabelsScreen(kind: SafrLabelKind.zone),
+                              builder: (_) => const SystemConfigScreen(),
                             ),
                           );
                         },
