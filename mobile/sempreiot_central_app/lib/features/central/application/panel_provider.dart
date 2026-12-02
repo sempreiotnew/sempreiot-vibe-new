@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/config/app_config.dart';
 import '../../../core/database/app_database.dart';
+import '../domain/limits/sensor_limits.dart';
 import '../domain/readings/temp_reading.dart';
 import '../domain/safr/safr_v2_frame.dart' show safrCentralMac;
 import '../domain/safr/safr_v2_payloads.dart';
@@ -70,6 +71,7 @@ String _eventWords(SafrEventCode code,
         {int? tempTenths,
         int? humidityPct,
         int? faultCode,
+        LimitStamp? limit,
         bool cleared = false}) =>
     switch (code) {
       SafrEventCode.none => 'estado normal',
@@ -79,6 +81,7 @@ String _eventWords(SafrEventCode code,
       SafrEventCode.heatRiseAlarm =>
         _uncapitalized(heatAlarmWords(code, tempTenths)!),
       SafrEventCode.sensorWet => _uncapitalized(sensorWetWords),
+      SafrEventCode.sounderOn => _uncapitalized(sounderOnWords),
       SafrEventCode.smokeRising => 'pré-alarme (fumaça subindo)',
       SafrEventCode.manualTest => 'teste manual',
       SafrEventCode.tamper => 'tamper aberto',
@@ -91,8 +94,9 @@ String _eventWords(SafrEventCode code,
           ? 'sensor não está mais molhado'
           : 'voltou ao normal',
       SafrEventCode.rfInterference => 'interferência de rádio',
-      // "temperatura alta — 31,2 °C" / "temperatura normal de novo — 29,0 °C"
-      // (v3.17 §15.6): a warning, never an alarm.
+      // "temperatura alta — 31,2 °C (limite próprio: máx. 30,0 °C)" /
+      // "temperatura normal de novo — 29,0 °C" (v3.17 §15.6): a warning,
+      // never an alarm.
       SafrEventCode.tempHigh ||
       SafrEventCode.tempLow ||
       SafrEventCode.humidityHigh ||
@@ -100,7 +104,8 @@ String _eventWords(SafrEventCode code,
         _uncapitalized(limitEventWords(code,
             cleared: cleared,
             tempTenths: tempTenths,
-            humidityPct: humidityPct)!),
+            humidityPct: humidityPct,
+            limit: limit)!),
       SafrEventCode.unknown => 'evento desconhecido',
     };
 
@@ -156,6 +161,8 @@ MirrorPanelEvent? panelEventOf(
       tempTenths: (detail['temp_tenths'] as num?)?.toInt(),
       humidityPct: (detail['humidity_pct'] as num?)?.toInt(),
       faultCode: (detail['fault_code'] as num?)?.toInt(),
+      // The limit the line kept (2026-12-03); older lines kept none.
+      limit: LimitStamp.fromJson(detail['limit']),
       cleared: row.eventType == SafrEventType.okRestore.wire,
     );
     text = '$who — $words';
@@ -184,6 +191,9 @@ MirrorPanelEvent? panelEventOf(
     text: words,
     kind: _kindOf(row, detail),
     mac: central || row.deviceMac == '?' ? null : row.deviceMac,
+    ruleId: detail['kind'] == 'rule_event'
+        ? (detail['rule_id'] as num?)?.toInt()
+        : null,
     outage: detail['kind'] == 'outage' ? _outageOf(detail) : null,
     comm: switch (detail['kind']) {
       'device_missing' => PanelCommChange.missing,

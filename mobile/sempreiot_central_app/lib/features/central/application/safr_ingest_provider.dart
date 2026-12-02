@@ -4,6 +4,9 @@ import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/app_database.dart';
+import '../domain/limits/sensor_limits.dart';
+import '../domain/readings/temp_reading.dart';
+import '../domain/rules/cause_rules.dart';
 import '../domain/safr/safr_parser.dart';
 import '../domain/safr/safr_product.dart';
 import '../domain/safr/safr_v2_frame.dart';
@@ -233,6 +236,28 @@ class SafrIngestService {
       return;
     }
 
+    // v3.18 (spec §14.4, §14.11): the board's rule and action tables, every
+    // page after a SET / DEL / GET — its own reply.
+    if (frame.msgType == SafrMsgType.ruleTable &&
+        frame.payload is SafrRuleTablePayload) {
+      await _handleRuleTable(frame.payload as SafrRuleTablePayload, now);
+      return;
+    }
+    if (frame.msgType == SafrMsgType.actionTable &&
+        frame.payload is SafrActionTablePayload) {
+      await _handleActionTable(frame.payload as SafrActionTablePayload, now);
+      return;
+    }
+
+    // v3.18 (spec §14.12): what the board did with a rule — one line of the
+    // event history. Its own report: not a device to register.
+    if (frame.msgType == SafrMsgType.ruleEvent &&
+        frame.payload is SafrRuleEventPayload) {
+      await _insertRuleEvent(
+          frame, frame.payload as SafrRuleEventPayload, packetId, now);
+      return;
+    }
+
     // Firmware push (spec §13.3): the board's report goes to the push in
     // the order it arrived. Like an ACK above, it is handed over with no
     // wait but the raw log every frame has, so a RESULT the board sent
@@ -425,6 +450,9 @@ class SafrIngestService {
           packetId: packetId,
           now: now,
           retx: frame.isRetx,
+          // The unit as it was before this frame: its zone and whether it
+          // had confirmed its limits are what the event was judged under.
+          limit: await _limitStampFor(frame.srcMac, existing, event),
         );
         return (eventId: id, fresh: true);
       }
@@ -521,6 +549,7 @@ class SafrIngestService {
     var alarmTemp = existing?.alarmTempTenths;
     var sensorWet = existing?.sensorWet ?? 0;
     var limitWarnings = existing?.limitWarnings ?? 0;
+    var sounderMode = existing?.sounderMode;
     var caps = existing?.caps;
     // v3.17 (§15.5): a mains unit keeps its limit states in RAM — once it
     // restarted it starts "inside" and will never send the OK of a warning
@@ -547,6 +576,16 @@ class SafrIngestService {
         // v3.6 DL_HEARD: what this heartbeat says, nothing older — a
         // 20-byte heartbeat or a restarted window (0xFF) clears it.
         dlHeard = p.dlHeard;
+        // v3.18 OUT_STATE (§7.3): when the byte is there it is the truth
+        // for both halves — a warning whose ALERT was lost appears, one
+        // whose OK was lost goes, and the sounder is what the unit says.
+        // A heartbeat without it says nothing about the warnings (they
+        // stay as the events left them) and nothing about the sounder
+        // (older firmware, or a battery unit: not known).
+        if (!duplicate) {
+          if (p.outState != null) limitWarnings = p.limitWarnings!;
+          sounderMode = p.sounderMode;
+        }
         // The role from THIS frame, every time (2026-10-29): a battery leaf
         // asks its parent for an ACK on every heartbeat (spec §4 F_ACK_REQ,
         // §12.2); a mains unit never does. Then the layer: the board (0) and
@@ -669,6 +708,7 @@ class SafrIngestService {
             sensorWet: Value(sensorWet),
             caps: Value(caps),
             limitWarnings: Value(limitWarnings),
+            sounderMode: Value(sounderMode),
           ),
         );
   }
@@ -917,6 +957,211 @@ class SafrIngestService {
     await db.replaceSensorLimits(page.rev, rows, now);
   }
 
+  /// RULE_TABLE pages, gathered until the last; the tablet's copy then
+  /// becomes exactly the board's table, with its REV (spec §14.4).
+  final _rulePages = <SafrRule>[];
+
+  Future<void> _handleRuleTable(SafrRuleTablePayload page, DateTime now) async {
+    if (page.page <= 1) _rulePages.clear();
+    _rulePages.addAll(page.rules);
+    if (!page.isLastPage) return;
+    final rows = [
+      for (final r in _rulePages)
+        CauseRulesCompanion.insert(ruleId: Value(r.id), record: r.build()),
+    ];
+    _rulePages.clear();
+    await db.replaceCauseRules(page.rev, rows, now);
+  }
+
+  /// ACTION_TABLE pages, the same way (spec §14.11).
+  final _actionPages = <SafrAction>[];
+
+  Future<void> _handleActionTable(
+      SafrActionTablePayload page, DateTime now) async {
+    if (page.page <= 1) _actionPages.clear();
+    _actionPages.addAll(page.actions);
+    if (!page.isLastPage) return;
+    final rows = [
+      for (final a in _actionPages)
+        RuleActionsCompanion.insert(
+          actionId: Value(a.id),
+          kind: a.kind,
+          mode: a.mode,
+          durationS: a.durationS,
+          name: a.name,
+        ),
+    ];
+    _actionPages.clear();
+    await db.replaceRuleActions(page.rev, rows, now);
+  }
+
+  /// RULE_EVENT (spec §14.12): one row of the event history, in the words
+  /// of that moment — the rule's number in the list, the cause unit's name
+  /// and the action's name as the tablet holds them now, and for a limit
+  /// rule the reading and the limit of the unit's own EVENT. A rule that did
+  /// not fire because no output was found is a trouble; the rest is news.
+  Future<void> _insertRuleEvent(
+    SafrWireFrame frame,
+    SafrRuleEventPayload p,
+    int packetId,
+    DateTime now,
+  ) async {
+    final ruleIds = await (db.selectOnly(db.causeRules)
+          ..addColumns([db.causeRules.ruleId])
+          ..orderBy([OrderingTerm.asc(db.causeRules.ruleId)]))
+        .map((r) => r.read(db.causeRules.ruleId)!)
+        .get();
+    final index = ruleIds.indexOf(p.ruleId);
+    final unit = await (db.select(db.meshDevices)
+          ..where((t) => t.mac.equals(p.causeMac)))
+        .getSingleOrNull();
+    String? action;
+    for (final b in builtinActions) {
+      if (b.id == p.actionId) action = b.name;
+    }
+    action ??= (await (db.select(db.ruleActions)
+              ..where((t) => t.actionId.equals(p.actionId)))
+            .getSingleOrNull())
+        ?.name;
+    final reading = await _ruleCauseReading(p, now);
+    final words = ruleEventWords(
+      event: p,
+      ruleNumber: index < 0 ? null : index + 1,
+      causeUnit: unit?.name?.isNotEmpty == true ? unit!.name! : p.causeMac,
+      actionName: action,
+      causeReading: reading == null
+          ? null
+          : ruleCauseReadingWords(
+              p.eventCode,
+              ended: p.what == SafrRuleEventWhat.ended,
+              tempTenths: reading.tempTenths,
+              humidityPct: reading.humidityPct,
+              limit: reading.limit,
+            ),
+    );
+    await db.into(db.deviceEvents).insert(DeviceEventsCompanion.insert(
+          receivedAt: now,
+          // The Central did it: the line is the Central's.
+          deviceMac: safrCentralMac,
+          msgType: SafrMsgType.ruleEvent.wire,
+          // Not an EVENT of a unit: its cause's code is in the details,
+          // never in the column the unit events are read by.
+          severity: p.what == SafrRuleEventWhat.noOutput ? 1 : 0,
+          packetId: Value(packetId),
+          detailJson: jsonEncode({
+            'kind': 'rule_event',
+            'description': words,
+            'msg_id': frame.msgId,
+            'rule_id': p.ruleId,
+            'what': p.what.wire,
+            'cause_mac': p.causeMac,
+            'event_code': p.eventCodeRaw,
+            'action_id': p.actionId,
+            'mode': p.mode,
+            'seconds': p.seconds,
+            'units': p.units,
+            // The cause's reading and limit, as its own EVENT kept them.
+            if (reading?.tempTenths != null) 'temp_tenths': reading!.tempTenths,
+            if (reading?.humidityPct != null)
+              'humidity_pct': reading!.humidityPct,
+            if (reading?.limit != null) 'limit': reading!.limit!.toJson(),
+          }),
+        ));
+  }
+
+  /// The limit a live limit EVENT (§15.5) was judged against, to keep with
+  /// its line (2026-12-03): the unit's own entry, else its zone's, as the
+  /// tablet holds the Central's table at this moment. Null when that cannot
+  /// be said for sure (`limitStampOf`) — the line then has its reading
+  /// alone. Never for a journal replay: its limits were those of then.
+  Future<LimitStamp?> _limitStampFor(
+    String mac,
+    MeshDevice? unit,
+    SafrEventPayload p,
+  ) async {
+    if (!p.eventCode.isLimit) return null;
+    SafrLimitValues? valuesOf(SensorLimit? r) => r == null
+        ? null
+        : SafrLimitValues(
+            tempOn: r.flags & safrLimitFlagTemp != 0,
+            tMinTenths: r.tMinTenths,
+            tMaxTenths: r.tMaxTenths,
+            humOn: r.flags & safrLimitFlagHum != 0,
+            hMin: r.hMin,
+            hMax: r.hMax,
+          );
+    Future<SensorLimit?> entry(SafrLimitScope scope, String ref) =>
+        (db.select(db.sensorLimits)
+              ..where((t) => t.scope.equals(scope.wire) & t.ref.equals(ref)))
+            .getSingleOrNull();
+    final zoneId = unit?.zoneId ?? 0;
+    final own = valuesOf(await entry(SafrLimitScope.unit, mac));
+    final zone = own != null || zoneId == 0
+        ? null
+        : valuesOf(await entry(SafrLimitScope.zone, '$zoneId'));
+    final zoneName = zone == null
+        ? null
+        : (await (db.select(db.deviceLabels)
+                  ..where((t) =>
+                      t.kind.equals(SafrLabelKind.zone.wire) &
+                      t.labelId.equals(zoneId)))
+                .getSingleOrNull())
+            ?.name;
+    return limitStampOf(
+      code: p.eventCode,
+      cleared: p.eventType == SafrEventType.okRestore,
+      tempTenths: p.tempTenths,
+      humidityPct: p.humidityPct,
+      own: own,
+      zone: zone,
+      zoneName: zoneName,
+      pending: (unit?.boardFlags ?? 0) & SafrDeviceFlags.pendingLimits != 0,
+    );
+  }
+
+  /// How long before a RULE_EVENT the unit's own EVENT may have arrived and
+  /// still be its cause: the board hands the EVENT to the tablet first and
+  /// judges the rules right after (§14.6), so they are seconds apart.
+  static const ruleCauseWindow = Duration(minutes: 2);
+
+  /// The reading behind a limit rule that fired or ended, and the limit it
+  /// was judged against: those of the cause unit's own EVENT of that code —
+  /// the newest one, when it is of the kind the rule speaks of (the warning
+  /// for "disparou", its OK for "terminou") and arrived within
+  /// [ruleCauseWindow]. Null otherwise (the EVENT was lost and the board
+  /// knew from the unit's OUT_STATE; a fire cause): the line then says no
+  /// number, never one of another moment.
+  Future<({int? tempTenths, int? humidityPct, LimitStamp? limit})?>
+      _ruleCauseReading(SafrRuleEventPayload p, DateTime now) async {
+    if (!p.eventCode.isLimit) return null;
+    final ended = p.what == SafrRuleEventWhat.ended;
+    if (!ended && p.what != SafrRuleEventWhat.fired) return null;
+    final row = await (db.select(db.deviceEvents)
+          ..where((t) =>
+              t.deviceMac.equals(p.causeMac) &
+              t.msgType.equals(SafrMsgType.event.wire) &
+              t.eventCode.equals(p.eventCodeRaw))
+          ..orderBy([(t) => OrderingTerm.desc(t.id)])
+          ..limit(1))
+        .getSingleOrNull();
+    if (row == null ||
+        (row.eventType == SafrEventType.okRestore.wire) != ended ||
+        now.difference(row.receivedAt) > ruleCauseWindow) {
+      return null;
+    }
+    try {
+      final detail = jsonDecode(row.detailJson);
+      if (detail is! Map || detail['historic'] == true) return null;
+      return (
+        tempTenths: (detail['temp_tenths'] as num?)?.toInt(),
+        humidityPct: (detail['humidity_pct'] as num?)?.toInt(),
+        limit: LimitStamp.fromJson(detail['limit']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<int> _insertEvent({
     required String srcMac,
     required int msgId,
@@ -927,6 +1172,7 @@ class SafrIngestService {
     bool retx = false,
     bool historic = false,
     int? jrnSeq,
+    LimitStamp? limit,
   }) {
     return db.into(db.deviceEvents).insert(DeviceEventsCompanion.insert(
           receivedAt: now,
@@ -951,6 +1197,7 @@ class SafrIngestService {
             'tamper': p.tamper,
             'fault_flags': p.faultFlags,
             'fault_code': p.faultCode,
+            if (limit != null) 'limit': limit.toJson(),
             if (retx) 'retx': true,
             if (historic) 'historic': true,
             if (jrnSeq != null) 'jrn_seq': jrnSeq,

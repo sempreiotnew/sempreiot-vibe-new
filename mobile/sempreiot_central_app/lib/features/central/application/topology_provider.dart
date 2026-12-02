@@ -52,7 +52,30 @@ class TopologyNode {
     this.sensorWet = false,
     this.caps,
     this.limitWarnings = 0,
+    this.sounderMode,
   });
+
+  /// v3.18 (protocol §7.3 OUT_STATE bits 4–6): what the unit's sounder is
+  /// doing, in its own last heartbeat — the SOUND MODE (0 silent · 1
+  /// evacuate · 2 alert · 3 chirp). Null = it does not say. "Tocando" on
+  /// any screen comes from this and from nothing else.
+  final int? sounderMode;
+
+  /// It has a sounder (§14.6 item 3): CAPS bit 3, or — CAPS not stated —
+  /// its product is the siren or the bench devkit.
+  bool get hasSounder => SafrCaps.hasSounder(caps, productCode);
+
+  /// What it is playing right now, by its own word and only while it is
+  /// heard: "evacuação" / "alerta" / "bipe". Null = silent, not known, or
+  /// not heard.
+  String? get soundingWord => online && sounderMode != null && sounderMode != 0
+      ? switch (sounderMode) {
+          1 => 'evacuação',
+          2 => 'alerta',
+          3 => 'bipe',
+          _ => null,
+        }
+      : null;
 
   /// v3.17 CAPS (protocol §7.11): what the unit can do; null = not stated.
   final int? caps;
@@ -339,6 +362,7 @@ final topologyProvider = Provider<List<TopologyNode>>((ref) {
         sensorWet: s.device.sensorWet == 1,
         caps: s.device.caps,
         limitWarnings: s.device.limitWarnings,
+        sounderMode: s.device.sounderMode,
       ),
   ]..sort((a, b) {
       final byLayer = a.layer.compareTo(b.layer);

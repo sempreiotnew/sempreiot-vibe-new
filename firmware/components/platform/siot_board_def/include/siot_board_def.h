@@ -32,6 +32,7 @@ typedef struct {
     int         i2c_sda, i2c_scl;      /* sensor bus (detectors); SIOT_PIN_NONE = no sensor bus */
     int         i2c_en;                /* level-shifter enable, 1 = bus open; SIOT_PIN_NONE = none */
     int         sensor_int;            /* sensor interrupt, active low, wake-capable; SIOT_PIN_NONE = not wired */
+    int         sounder;               /* the siren's output, active high (protocol §14.13); SIOT_PIN_NONE = none */
 } siot_board_def_t;
 
 /* Picks the entry for `model` (exact string) and `hw_rev` (an entry with

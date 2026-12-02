@@ -330,6 +330,8 @@ void main() {
       expect(alarmStatusText(code: 0x0D, tempTenths: 412),
           'Calor — subida rápida, 41 °C');
       expect(alarmStatusText(code: 0x01, tempTenths: 300), 'em alarme');
+      // v3.19: a siren told to sound is a unit in alarm.
+      expect(alarmStatusText(code: 0x13, tempTenths: 250), 'Sirene acionada');
       expect(alarmStatusText(), 'em alarme');
     });
 
@@ -349,6 +351,10 @@ void main() {
       expect(panelEventOf(row(3, 0x0D, '{"temp_tenths":412}'), name)!.text,
           'Hall — calor — subida rápida, 41 °C');
       expect(panelEventOf(row(3, 0x02, '{}'), name)!.text, 'Hall — calor');
+      expect(panelEventOf(row(3, 0x13, '{}'), name)!.text,
+          'Hall — sirene acionada');
+      expect(
+          panelEventOf(row(3, 0x13, '{}'), name)!.kind, PanelEventKind.alarm);
       final wet = panelEventOf(row(1, 0x0E, '{"fault_code":6}'), name)!;
       expect(wet.text, 'Hall — sensor molhado');
       expect(wet.kind, PanelEventKind.trouble);

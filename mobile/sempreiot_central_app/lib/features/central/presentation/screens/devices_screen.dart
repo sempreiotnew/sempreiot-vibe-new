@@ -27,6 +27,8 @@ class DevicesScreen extends ConsumerStatefulWidget {
 
   /// The temperature pill of a unit's card.
   static ValueKey<String> tempPillKey(String mac) => ValueKey('temp-pill-$mac');
+  static ValueKey<String> soundingPillKey(String mac) =>
+      ValueKey('device-sounding-$mac');
   static ValueKey<String> limitPillKey(String mac) =>
       ValueKey('limit-pill-$mac');
 
@@ -590,6 +592,10 @@ class _CardFooter extends StatelessWidget {
             key: DevicesScreen.limitPillKey(node.mac),
             compact: true,
           );
+    // What its sounder says it is doing (HEARTBEAT OUT_STATE, protocol
+    // §7.3): the unit's own word, and only while it is heard.
+    final sounding = SounderPill.of(node,
+        key: DevicesScreen.soundingPillKey(node.mac), compact: true);
     if (!node.online) {
       final silent = _Pill(
         icon: Icons.schedule_rounded,
@@ -626,6 +632,7 @@ class _CardFooter extends StatelessWidget {
           ),
         if (temp != null) temp,
         if (limit != null) limit,
+        if (sounding != null) sounding,
       ],
     );
   }

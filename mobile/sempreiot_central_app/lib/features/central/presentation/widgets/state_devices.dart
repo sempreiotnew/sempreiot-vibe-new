@@ -198,7 +198,13 @@ class StateDevicesRow extends ConsumerWidget {
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
     final height = (rearm ? _withAction : _plain) * scale;
     final tiles = [
-      ...devices.alarms,
+      // A tile with its Rearmar is as tall as the row, so that it ends
+      // exactly where Rearmar tudo ends (their natural height depends on
+      // the font: it was some pixels short of the button).
+      if (rearm)
+        for (final t in devices.alarms) SizedBox(height: height, child: t)
+      else
+        ...devices.alarms,
       ...devices.troubles,
       if (devices.more > 0) _MoreTile(devices.more),
     ];
@@ -245,17 +251,22 @@ class StateDevicesGrid extends ConsumerWidget {
     if (devices.isEmpty) return const SizedBox.shrink();
     final rearm = centralId == null && devices.alarms.isNotEmpty;
     final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6);
+    final height = StateDevicesRow._withAction * scale;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
-        ...devices.alarms,
+        // As tall as Rearmar tudo, which stands in the same row.
+        if (rearm)
+          for (final t in devices.alarms) SizedBox(height: height, child: t)
+        else
+          ...devices.alarms,
         ...devices.troubles,
         if (devices.more > 0) _MoreTile(devices.more),
         if (rearm)
           SizedBox(
             width: 96,
-            height: StateDevicesRow._withAction * scale,
+            height: height,
             child: const RearmAllButton(tall: true),
           ),
       ],

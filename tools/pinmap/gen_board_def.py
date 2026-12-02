@@ -14,7 +14,9 @@ PIN_FIELDS = ("led_r", "led_g", "led_b", "button", "acok", "uart0_tx", "uart0_rx
 # Optional pins: -1 (not present) when a model does not name them. The detector's sensor bus
 # (docs/spec/definition-detector.md; phase5-heat-humidity-sensing-brief.md): I2C, the level
 # shifter's enable and the sensor's interrupt (wake) line.
-OPT_PIN_FIELDS = ("i2c_sda", "i2c_scl", "i2c_en", "sensor_int")
+# `sounder` (protocol §14.13, v3.18): the siren's output, active high — a unit whose product is a
+# siren and whose map has none keeps the sounder state and drives nothing.
+OPT_PIN_FIELDS = ("i2c_sda", "i2c_scl", "i2c_en", "sensor_int", "sounder")
 
 
 def c_bool(v) -> str:
@@ -62,6 +64,14 @@ def main(argv):
         for f in PIN_FIELDS:
             if f not in pins:
                 raise SystemExit(f"{src}: board {b['model']} lacks pin {f}")
+        for f in pins:
+            if f not in PIN_FIELDS and f not in OPT_PIN_FIELDS and f != "led_active_low":
+                raise SystemExit(f"{src}: board {b['model']} names an unknown pin {f!r}")
+        sounder = int(pins.get("sounder", -1))
+        if sounder >= 0 and sounder in {int(pins[f]) for f in PIN_FIELDS} | {
+                int(pins.get(f, -1)) for f in OPT_PIN_FIELDS if f != "sounder"}:
+            raise SystemExit(f"{src}: board {b['model']}: sounder pin {sounder} is already used by another "
+                             f"function (never the status LED, protocol §14.13)")
         lines.append("    {")
         lines.append(f"        .model = \"{b['model']}\",")
         family = b.get("family", "node")

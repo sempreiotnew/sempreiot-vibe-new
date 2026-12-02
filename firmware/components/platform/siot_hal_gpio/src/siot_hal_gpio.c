@@ -32,6 +32,27 @@ int siot_hal_gpio_read(int pin)
     return gpio_get_level((gpio_num_t)pin);
 }
 
+esp_err_t siot_hal_gpio_output_init(int pin, int level)
+{
+    if (pin < 0) return ESP_ERR_INVALID_ARG;
+    const gpio_config_t cfg = {
+        .pin_bit_mask = 1ULL << pin,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t err = gpio_set_level((gpio_num_t)pin, level ? 1 : 0); /* the level first: no glitch when the pin turns output */
+    if (err == ESP_OK) err = gpio_config(&cfg);
+    return err;
+}
+
+void siot_hal_gpio_write(int pin, int level)
+{
+    if (pin < 0) return;
+    gpio_set_level((gpio_num_t)pin, level ? 1 : 0);
+}
+
 static void IRAM_ATTR edge_isr(void *arg)
 {
     const edge_sub_t *sub = arg;

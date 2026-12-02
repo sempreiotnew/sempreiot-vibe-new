@@ -4,12 +4,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
 import '../../../../core/utils/relative_time.dart';
+import '../../../../shared/widgets/app_notice.dart';
+import '../../application/cause_rules_provider.dart';
 import '../../application/central_mirror_codec.dart';
 import '../../application/event_groups.dart';
 import '../../application/events_view_prefs.dart';
 import '../../application/panel_provider.dart';
 import '../../application/topology_provider.dart';
 import '../widgets/device_menu.dart';
+import 'system_config_screen.dart';
 import '../widgets/event_group_tiles.dart';
 
 // Eventos (2026-11-23): its own tab, where Principal's "Últimos eventos"
@@ -773,7 +776,9 @@ class EventKindBadge extends StatelessWidget {
 }
 
 /// One event: when (to the second), its kind, what happened — all of it,
-/// never cut — and, for a unit this screen knows, the way to that unit.
+/// never cut — and the way on: to the unit, for a unit this screen knows;
+/// to the rule, for a line of what the Central did with a rule
+/// (2026-12-03 — the rule as it is now, in "O que acontece").
 class EventRow extends ConsumerWidget {
   const EventRow({
     super.key,
@@ -807,10 +812,30 @@ class EventRow extends ConsumerWidget {
   /// as part of the tile.
   final bool inset;
 
+  /// Opens "Configuração do sistema" on the rule of a RULE_EVENT line, in
+  /// the editor. The floor (RULE_ID 0) has no rule to open: the rules are
+  /// shown, with what the floor does. A rule the Central no longer holds
+  /// opens nothing — never another rule in its place.
+  static void _openRule(BuildContext context, WidgetRef ref, int ruleId) {
+    final table = ref.read(ruleTableProvider);
+    if (ruleId != 0 && table.known && table.byId(ruleId) == null) {
+      showAppNotice(context, 'Esta regra não está mais na Central.',
+          kind: AppNoticeKind.info);
+      return;
+    }
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => SystemConfigScreen(
+        initialTab: SystemConfigScreen.tabRules,
+        initialRuleId: ruleId == 0 ? null : ruleId,
+      ),
+    ));
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final kind = event.kind;
     final mac = event.mac;
+    final ruleId = event.ruleId;
     final clock = Text(
       eventClock(event.at),
       style: TextStyle(
@@ -878,7 +903,7 @@ class EventRow extends ConsumerWidget {
     final known = mac != null &&
         ref.watch(
             topologyProvider.select((nodes) => nodes.any((n) => n.mac == mac)));
-    final go = !known
+    final go = !known && ruleId == null
         ? null
         : Icon(Icons.chevron_right_rounded,
             size: 20, color: context.textSecondary);
@@ -946,7 +971,11 @@ class EventRow extends ConsumerWidget {
       clipBehavior: Clip.antiAlias,
       child: Builder(builder: (rowContext) {
         return InkWell(
-          onTap: !known ? null : () => showDeviceMenuFor(rowContext, ref, mac),
+          onTap: ruleId != null
+              ? () => _openRule(rowContext, ref, ruleId)
+              : !known
+                  ? null
+                  : () => showDeviceMenuFor(rowContext, ref, mac),
           child: IntrinsicHeight(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,

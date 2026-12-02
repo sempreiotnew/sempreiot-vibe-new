@@ -15,6 +15,7 @@ import '../../application/device_sound_provider.dart';
 import '../../application/device_update_controller.dart';
 import '../../application/device_update_source.dart';
 import '../../application/root_election_provider.dart';
+import '../../application/sensor_limits_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/readings/temp_reading.dart';
 import '../screens/device_readings_screen.dart';
@@ -24,6 +25,7 @@ import '../../application/system_test_provider.dart';
 import 'device_command_widgets.dart';
 import 'system_test_sheets.dart';
 import 'ota_rede_widgets.dart' show firmwareTagText;
+import 'sensor_limits_tab.dart' show limitEditorRouteFor;
 import '../../../../shared/widgets/app_notice.dart';
 
 /// Screen rect of the widget that owns [context] — the anchor the device
@@ -82,6 +84,14 @@ Future<void> showDeviceMenu({
       navigator.push(MaterialPageRoute(
         builder: (_) => DeviceReadingsScreen(mac: node.mac),
       ));
+    case _OpenLimits():
+      // The unit as it is now: its zone may have changed while this was open.
+      final now = ref
+              .read(topologyProvider)
+              .where((n) => n.mac == node.mac)
+              .firstOrNull ??
+          node;
+      navigator.push(limitEditorRouteFor(now, ref.read(limitTableProvider)));
     case _RunCommand(:final kind):
       // The map tells what happens; the popover is gone so it can be seen.
       ref.read(deviceCommandProvider.notifier).run(
@@ -120,6 +130,12 @@ class _OpenDevice extends _DeviceAction {
 /// The TEMPERATURA E UMIDADE tile: the unit's readings and their chart.
 class _OpenReadings extends _DeviceAction {
   const _OpenReadings();
+}
+
+/// "Limites dos sensores": the limits that apply to the unit, to see and
+/// to change.
+class _OpenLimits extends _DeviceAction {
+  const _OpenLimits();
 }
 
 class _RunCommand extends _DeviceAction {
@@ -461,8 +477,23 @@ class _DevicePopover extends ConsumerWidget {
             silenced: silenced,
             command: command,
           );
-          final open = _OpenButton(
-            onTap: () => Navigator.of(context).pop(const _OpenDevice()),
+          // The limits its readings are judged by (2026-12-03): on the
+          // central's tablet, for a unit that takes limits. A phone has no
+          // limits screen.
+          final Widget open = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _OpenButton(
+                onTap: () => Navigator.of(context).pop(const _OpenDevice()),
+              ),
+              if (!viewOnly && node.takesLimits) ...[
+                const SizedBox(height: 8),
+                _LimitsButton(
+                  onTap: () => Navigator.of(context).pop(const _OpenLimits()),
+                ),
+              ],
+            ],
           );
           // A phone on its side: the same blocks in two columns.
           // (The card's border takes a pixel each side: compare with room.)
@@ -1492,6 +1523,46 @@ class _OpenButton extends StatelessWidget {
           Flexible(
             child: Text(
               'Abrir dispositivo',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+          SizedBox(width: 4),
+          Icon(Icons.chevron_right_rounded, size: 18),
+        ],
+      ),
+    );
+  }
+}
+
+/// The way to the limits that apply to the unit (its own, else its
+/// zone's), under "Abrir dispositivo".
+class _LimitsButton extends StatelessWidget {
+  const _LimitsButton({required this.onTap});
+  final VoidCallback onTap;
+
+  static const buttonKey = ValueKey('device-menu-limits');
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton(
+      key: buttonKey,
+      onPressed: onTap,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: context.textPrimary,
+        side: BorderSide(color: context.borderColor),
+        minimumSize: const Size.fromHeight(44),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      child: const Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.straighten_rounded, size: 18),
+          SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              'Limites dos sensores',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontWeight: FontWeight.w700),

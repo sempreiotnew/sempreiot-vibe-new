@@ -124,6 +124,10 @@ for app in node leaf; do
         RELAXED+=("item 14 apps/$app: HDC2080 supply is $(sed -n 's/^CONFIG_SIOT_SENSOR_SUPPLY_MV=//p' "$cfg") mV (development unit) — the product is 1800")
     fi
 done
+DEVTAB_CAP="$(sed -n 's/^CONFIG_SIOT_DEVTAB_CAP=//p' "$FW_DIR/apps/board/sdkconfig" 2>/dev/null)"
+if (( ${DEVTAB_CAP:-0} < 250 )) || grep -Eq '^nvs,[[:space:]]*data,[[:space:]]*nvs,[[:space:]]*0x9000,[[:space:]]*0x6000' "$FW_DIR/apps/board/partitions_board.csv"; then
+    RELAXED+=("item 15 board: the Central holds about 36 devices with every table full, 250 are required (CONFIG_SIOT_DEVTAB_CAP=${DEVTAB_CAP:-?}, nvs 24 KB) — storage layout to be decided")
+fi
 grep -q 'CHANNEL=bench ' "$FW_DIR/tools/ota_release.sh" \
     && RELAXED+=("item 9  Internet releases: one channel, 'bench' — no 'stable' channel for customers yet (ota_release.sh default)")
 

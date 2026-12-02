@@ -69,6 +69,134 @@ class LimitTable {
   bool holds(LimitTarget t, SafrLimitValues? values) => of(t) == values;
 }
 
+// ── The limit an event was judged against (2026-12-03) ─────────────────────
+
+/// The limit a unit's limit EVENT (§15.5) was judged against, kept with the
+/// event's line so the line says it for good — also after the limits
+/// change: whose entry it was (the unit's own, or its zone's default, with
+/// the zone's name of that moment) and the one value the event's code is
+/// about (the maximum for "alta", the minimum for "baixa").
+class LimitStamp {
+  const LimitStamp({required this.own, this.zoneName, required this.value});
+
+  /// The unit's own entry; false = its zone's default.
+  final bool own;
+
+  /// The zone's name when the line was written ([own] false); null = the
+  /// tablet did not hold it.
+  final String? zoneName;
+
+  /// °C × 10 for a temperature code, whole % for a humidity code.
+  final int value;
+
+  Map<String, Object?> toJson() => {
+        'own': own,
+        if (!own && zoneName?.isNotEmpty == true) 'zone': zoneName,
+        'value': value,
+      };
+
+  /// Null for a row that kept none (every line written before 2026-12-03).
+  static LimitStamp? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final own = raw['own'];
+    final value = raw['value'];
+    if (own is! bool || value is! num) return null;
+    final zone = raw['zone'];
+    return LimitStamp(
+      own: own,
+      zoneName: zone is String && zone.isNotEmpty ? zone : null,
+      value: value.toInt(),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is LimitStamp &&
+      other.own == own &&
+      other.zoneName == zoneName &&
+      other.value == value;
+
+  @override
+  int get hashCode => Object.hash(own, zoneName, value);
+
+  @override
+  String toString() => 'LimitStamp(${own ? 'own' : 'zone $zoneName'}, $value)';
+}
+
+/// How far inside its limit a reading is when the unit says the warning
+/// ended (§15.5): 1.0 °C, 3 %.
+const limitClearTempTenths = 10;
+const limitClearHumidity = 3;
+
+/// The limit to keep with a limit EVENT of [code], or null when the tablet
+/// cannot say which one the unit used — a line then shows its reading
+/// alone, never a limit that may be wrong:
+///
+/// - [pending]: the unit has not confirmed the limits the Central last sent
+///   it (`PENDING_LIMITS`, §15.4), so it may still judge by the ones before;
+/// - the entry that applies ([own], else [zone]) is switched off for this
+///   reading, or there is none;
+/// - the reading does not agree with the limit (the table changed between
+///   the unit's decision and the event's arrival). The unit judges on
+///   hundredths and the event carries tenths / whole %, so a reading equal
+///   to the limit agrees.
+LimitStamp? limitStampOf({
+  required SafrEventCode code,
+  required bool cleared,
+  required int? tempTenths,
+  required int? humidityPct,
+  required SafrLimitValues? own,
+  required SafrLimitValues? zone,
+  String? zoneName,
+  bool pending = false,
+}) {
+  if (pending) return null;
+  final entry = own ?? zone;
+  if (entry == null) return null;
+  final (int? reading, int limit, bool on, bool high, int margin) =
+      switch (code) {
+    SafrEventCode.tempHigh => (
+        tempTenths,
+        entry.tMaxTenths,
+        entry.tempOn,
+        true,
+        limitClearTempTenths
+      ),
+    SafrEventCode.tempLow => (
+        tempTenths,
+        entry.tMinTenths,
+        entry.tempOn,
+        false,
+        limitClearTempTenths
+      ),
+    SafrEventCode.humidityHigh => (
+        humidityPct,
+        entry.hMax,
+        entry.humOn,
+        true,
+        limitClearHumidity
+      ),
+    SafrEventCode.humidityLow => (
+        humidityPct,
+        entry.hMin,
+        entry.humOn,
+        false,
+        limitClearHumidity
+      ),
+    _ => (null, 0, false, false, 0),
+  };
+  if (!on || reading == null) return null;
+  final agrees = cleared
+      ? (high ? reading <= limit - margin : reading >= limit + margin)
+      : (high ? reading >= limit : reading <= limit);
+  if (!agrees) return null;
+  return LimitStamp(
+    own: own != null,
+    zoneName: own != null ? null : zoneName,
+    value: limit,
+  );
+}
+
 // ── Editor rules (§15.2) ───────────────────────────────────────────────────
 
 /// One step of the temperature −/+: 1 °C.
@@ -159,6 +287,10 @@ enum LimitSavePhase {
   /// The board never answered.
   noAnswer,
 
+  /// The board took it (ACK) and its table never came back, asked again
+  /// three times: nothing is shown as confirmed, Salvar is free again.
+  noTable,
+
   /// The table that came back holds it; the units are taking it.
   units,
 
@@ -194,7 +326,9 @@ class LimitSaveStatus {
   bool get pending =>
       phase == LimitSavePhase.sending || phase == LimitSavePhase.units;
   bool get failed =>
-      phase == LimitSavePhase.refused || phase == LimitSavePhase.noAnswer;
+      phase == LimitSavePhase.refused ||
+      phase == LimitSavePhase.noAnswer ||
+      phase == LimitSavePhase.noTable;
 
   /// The status line.
   String text({bool deleting = false}) {
@@ -211,6 +345,9 @@ class LimitSaveStatus {
         'A Central recusou${refusal == null ? '' : ': $refusal'}.',
       LimitSavePhase.noAnswer =>
         'A Central não respondeu. Verifique o cabo USB e tente de novo.',
+      LimitSavePhase.noTable =>
+        'A Central aceitou, mas não devolveu a tabela para conferir. '
+            'Toque em Salvar de novo.',
       LimitSavePhase.units => 'Confirmado pela Central · enviando aos '
           'detectores ($unitsDone de $unitsTotal)'
           '${batteryWaiting ? ' · bateria recebe ao acordar, até 60 s' : ''}',

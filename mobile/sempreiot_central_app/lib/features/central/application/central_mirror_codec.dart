@@ -865,6 +865,7 @@ class MirrorPanelEvent {
     required this.text,
     PanelEventKind? kind,
     this.mac,
+    this.ruleId,
     this.outage,
     this.comm,
     this.zone,
@@ -885,6 +886,12 @@ class MirrorPanelEvent {
 
   /// The unit the line is about; null for the central's own lines.
   final String? mac;
+
+  /// The line is what the Central did with a rule (RULE_EVENT): that rule's
+  /// RULE_ID, 0 = the floor — the way from the line to the rule. Known on
+  /// the central's own tablet only: not carried to a phone, which has no
+  /// rules screen (2026-12-03).
+  final int? ruleId;
 
   /// The line is a unit's own account of a time with no path to the
   /// central (OUTAGE_REPORT): its numbers, so a screen can put the lines of
@@ -909,6 +916,7 @@ class MirrorPanelEvent {
         text: text,
         kind: _kind,
         mac: mac,
+        ruleId: ruleId,
         outage: outage,
         comm: comm,
         zone: zone,
@@ -922,6 +930,7 @@ class MirrorPanelEvent {
         text: text,
         kind: kind,
         mac: mac,
+        ruleId: ruleId,
         outage: outage,
         comm: comm,
         zone: zone,

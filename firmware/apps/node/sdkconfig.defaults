@@ -40,3 +40,8 @@ CONFIG_SIOT_FEATURE_LEAFMGR=y
 # sensor: a devkit reports nothing. `build.sh node --mock <1|2|3>` builds the scripted one.
 CONFIG_SIOT_FEATURE_SENSING=y
 CONFIG_SIOT_SENSOR_MOCK=n
+
+# The sounder (protocol §14.13, features/siot_siren): on in the image, active only on a siren
+# product (0x0201) and on the bench devkit (0x02FF), which is a detector AND a siren until the
+# siren PCB exists. The output is the product's `sounder` pin in tools/pinmap/pinmap.yaml.
+CONFIG_SIOT_FEATURE_SIREN=y

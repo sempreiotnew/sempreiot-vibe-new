@@ -365,6 +365,17 @@ void main() {
     }
   });
 
+  testWidgets('Rearmar tudo stands exactly beside the alarm tiles',
+      (tester) async {
+    for (final size in const [Size(1280, 800), Size(800, 1280)]) {
+      await pump(tester, size, alarm);
+      final tile = tester.getRect(find.byKey(DeviceStateTile.keyOf(a)));
+      final all = tester.getRect(find.byKey(LatchedAlarmBanner.keyRearmAll));
+      expect(all.top, tile.top, reason: '$size');
+      expect(all.bottom, tile.bottom, reason: '$size');
+    }
+  });
+
   testWidgets('nothing to list: no row, no expand button', (tester) async {
     await pump(tester, const Size(1280, 800), normal);
     expect(find.byKey(SystemStatusBlock.keyExpand), findsNothing);

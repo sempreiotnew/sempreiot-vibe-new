@@ -95,6 +95,11 @@ class MeshDevices extends Table {
   // 0x0F–0x12, cleared by the OK with the same code — never latched; a
   // mains unit's restart clears them (its state is RAM, §15.5).
   IntColumn get limitWarnings => integer().withDefault(const Constant(0))();
+  // v3.18 (protocol §7.3 OUT_STATE bits 4–6, schema 19): what the unit's
+  // sounder is doing, in its own last heartbeat — the SOUND MODE (0 silent
+  // · 1 evacuate · 2 alert · 3 chirp). Null = its heartbeat does not carry
+  // the byte (a battery unit, older firmware): nothing is known.
+  IntColumn get sounderMode => integer().nullable()();
   // v3.2 DEVICE_TABLE mirror (spec §7.12, lifecycle §3): the board's view of
   // this MAC. boardState: 0 expected · 1 online · 2 missing · 3 retired,
   // null = not (yet) in the board's table. boardFlags: SafrDeviceFlags bits.
@@ -272,6 +277,47 @@ class SensorLimits extends Table {
 /// `{"rev": 7, "at": "2026-11-30T14:32:00Z"}`.
 const limitTableMetaKey = 'limit_table';
 
+/// The board's rule table (protocol §14.4, v3.18) as it last sent it in
+/// RULE_TABLE: one row per rule, the 68-byte RULE record as on the wire
+/// (§14.3). Replaced whole when the last page arrives; its REV is kept in
+/// DeviceMetadata [ruleTableMetaKey].
+class CauseRules extends Table {
+  IntColumn get ruleId => integer()();
+
+  /// The RULE record, 68 bytes, exactly as the board sent it.
+  BlobColumn get record => blob()();
+
+  @override
+  Set<Column> get primaryKey => {ruleId};
+}
+
+/// The board's user actions (protocol §14.11, v3.18) as it last sent them
+/// in ACTION_TABLE: one row per action. The two built-in actions are never
+/// here. Replaced whole when the last page arrives; its REV is kept in
+/// DeviceMetadata [actionTableMetaKey]. Values as on the wire.
+class RuleActions extends Table {
+  IntColumn get actionId => integer()();
+
+  /// KIND: 1 sounder.
+  IntColumn get kind => integer()();
+
+  /// SOUND MODE: 2 alert · 3 chirp.
+  IntColumn get mode => integer()();
+
+  /// 0 = until the rearme, else seconds.
+  IntColumn get durationS => integer()();
+  TextColumn get name => text()();
+
+  @override
+  Set<Column> get primaryKey => {actionId};
+}
+
+/// DeviceMetadata keys of the rule / action tables' REV and when each
+/// arrived, as [limitTableMetaKey]. No row = the Central never answered
+/// GET_RULES / GET_ACTIONS (older firmware).
+const ruleTableMetaKey = 'rule_table';
+const actionTableMetaKey = 'action_table';
+
 @DriftDatabase(tables: [
   SerialPackets,
   DeviceMetadata,
@@ -284,6 +330,8 @@ const limitTableMetaKey = 'limit_table';
   DeviceLabels,
   DeviceReadings,
   SensorLimits,
+  CauseRules,
+  RuleActions,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'sempreiot'));
@@ -292,7 +340,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 18;
+  int get schemaVersion => 19;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -439,6 +487,20 @@ class AppDatabase extends _$AppDatabase {
               await m.addColumn(meshDevices, meshDevices.limitWarnings);
             }
           }
+          if (from < 19) {
+            // Rules, actions and the sounder (protocol 3.18): the board's
+            // rule and action tables and what each unit's sounder is doing.
+            // Each step only when absent (the migration tests).
+            if (!await _hasTable('cause_rules')) {
+              await m.createTable(causeRules);
+            }
+            if (!await _hasTable('rule_actions')) {
+              await m.createTable(ruleActions);
+            }
+            if (!await _hasColumn('mesh_devices', 'sounder_mode')) {
+              await m.addColumn(meshDevices, meshDevices.sounderMode);
+            }
+          }
         },
       );
 
@@ -578,8 +640,14 @@ class AppDatabase extends _$AppDatabase {
         await delete(deviceEvents).go();
         await delete(deviceReadings).go();
         await delete(sensorLimits).go();
+        await delete(causeRules).go();
+        await delete(ruleActions).go();
         await (delete(deviceMetadata)
-              ..where((t) => t.key.equals(limitTableMetaKey)))
+              ..where((t) => t.key.isIn(const [
+                    limitTableMetaKey,
+                    ruleTableMetaKey,
+                    actionTableMetaKey,
+                  ])))
             .go();
       });
 
@@ -687,6 +755,55 @@ class AppDatabase extends _$AppDatabase {
         }
         await setMeta(limitTableMetaKey,
             jsonEncode({'rev': rev, 'at': at.toUtc().toIso8601String()}));
+      });
+
+  /// The board's rule table as last mirrored, live, by RULE_ID.
+  Stream<List<CauseRule>> watchCauseRules() =>
+      (select(causeRules)..orderBy([(t) => OrderingTerm.asc(t.ruleId)]))
+          .watch();
+
+  /// The board sent its complete rule table (protocol §14.4): this copy
+  /// becomes exactly that, with its revision.
+  Future<void> replaceCauseRules(
+          int rev, List<CauseRulesCompanion> rows, DateTime at) =>
+      transaction(() async {
+        await delete(causeRules).go();
+        for (final r in rows) {
+          await into(causeRules).insert(r);
+        }
+        await setMeta(ruleTableMetaKey,
+            jsonEncode({'rev': rev, 'at': at.toUtc().toIso8601String()}));
+      });
+
+  /// The board's user actions as last mirrored, live, by id.
+  Stream<List<RuleAction>> watchRuleActions() =>
+      (select(ruleActions)..orderBy([(t) => OrderingTerm.asc(t.actionId)]))
+          .watch();
+
+  /// The board sent its complete action table (protocol §14.11).
+  Future<void> replaceRuleActions(
+          int rev, List<RuleActionsCompanion> rows, DateTime at) =>
+      transaction(() async {
+        await delete(ruleActions).go();
+        for (final r in rows) {
+          await into(ruleActions).insert(r);
+        }
+        await setMeta(actionTableMetaKey,
+            jsonEncode({'rev': rev, 'at': at.toUtc().toIso8601String()}));
+      });
+
+  /// A table's REV as stored under [key]; null = never received.
+  Stream<int?> watchTableRev(String key) =>
+      (select(deviceMetadata)..where((t) => t.key.equals(key)))
+          .watchSingleOrNull()
+          .map((row) {
+        if (row == null) return null;
+        try {
+          final v = jsonDecode(row.value);
+          return v is Map && v['rev'] is num ? (v['rev'] as num).toInt() : null;
+        } catch (_) {
+          return null;
+        }
       });
 
   /// How many units carry this label (DEL_LABEL is refused while any does).

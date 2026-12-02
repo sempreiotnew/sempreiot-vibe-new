@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sempreiot_central_app/core/database/app_database.dart';
+import 'package:sempreiot_central_app/features/central/application/cause_rules_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/central_mirror_viewer.dart';
 import 'package:sempreiot_central_app/features/central/application/credentials_admin_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/device_labels_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/ota_push_report.dart';
@@ -14,8 +16,10 @@ import 'package:sempreiot_central_app/features/central/application/sensor_limits
 import 'package:sempreiot_central_app/features/central/application/serial_link_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/topology_provider.dart';
 import 'package:sempreiot_central_app/features/central/domain/limits/sensor_limits.dart';
+import 'package:sempreiot_central_app/features/central/domain/rules/cause_rules.dart';
 import 'package:sempreiot_central_app/features/central/domain/safr/safr_v2_payloads.dart';
 import 'package:sempreiot_central_app/features/central/presentation/screens/system_config_screen.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/device_menu.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/sensor_limit_widgets.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/sensor_limits_tab.dart';
 
@@ -72,7 +76,10 @@ void main() {
   late StateProvider<LimitTable> table;
   late _FakeDownlink link;
 
-  Future<void> pump(WidgetTester tester, Size size, {int tab = 1}) async {
+  Future<void> pump(WidgetTester tester, Size size,
+      {int tab = SystemConfigScreen.tabLimits,
+      Widget? home,
+      bool phone = false}) async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
     tester.view.physicalSize = size;
@@ -90,17 +97,24 @@ void main() {
             (1, 2): 'Zona A — Térreo',
           })),
           limitTableProvider.overrideWith((ref) => ref.watch(table)),
+          // The tabs between this one and Zonas are built on the way there:
+          // their tables are not this test's (no database stream left open).
+          ruleTableProvider.overrideWith((ref) => const RuleTable(rev: 1)),
+          actionTableProvider.overrideWith((ref) => const ActionTable(rev: 1)),
           serialLinkProvider.overrideWith((ref) => _ConnectedLink()),
           safrDownlinkProvider.overrideWith((ref) => link = _FakeDownlink(ref)),
           safrTrafficProvider.overrideWithValue(SafrTrafficBus()),
           otaPushViewProvider.overrideWithValue(const OtaPushState()),
           // Editing already unlocked: the PIN screen has its own tests.
           configEditorRoleProvider.overrideWith((ref) => EditorRole.admin),
+          // A user's phone looking at a central.
+          if (phone) mirrorViewOnlyProvider.overrideWithValue(true),
         ],
-        child: MaterialApp(home: SystemConfigScreen(initialTab: tab)),
+        child: MaterialApp(home: home ?? SystemConfigScreen(initialTab: tab)),
       ),
     );
     await tester.pump(const Duration(milliseconds: 50));
+    if (home != null) return;
     // This test's fake downlink.
     ProviderScope.containerOf(tester.element(find.byType(SystemConfigScreen)))
         .read(safrDownlinkProvider);
@@ -118,6 +132,20 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   }
 
+  /// A zone or a unit opens on its own screen.
+  Future<void> open(WidgetTester tester, Finder f) async {
+    await reveal(tester, f);
+    await tester.tap(f);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+  }
+
+  Future<void> back(WidgetTester tester) async {
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+  }
+
   for (final s in sizes.entries) {
     testWidgets('laid out without overflow — ${s.key}', (tester) async {
       await pump(tester, s.value);
@@ -125,8 +153,18 @@ void main() {
       expect(find.text('Configuração do sistema'), findsOneWidget);
       expect(find.text('Central conectada (USB)'), findsOneWidget);
       expect(find.text('Sala de servidores'), findsWidgets);
+      // The tab is the list only: no editor until a zone or a unit is open.
+      expect(find.byKey(SensorLimitsTab.keySave), findsNothing);
+      await open(tester, find.byKey(SensorLimitsTab.zoneKey(1)));
+      expect(tester.takeException(), isNull);
       expect(find.textContaining('fixo pela norma'), findsOneWidget);
       expect(find.byKey(SensorLimitsTab.keySave), findsOneWidget);
+      // Salvar stands above the readings: beside the limits.
+      expect(
+          tester.getTopLeft(find.byKey(SensorLimitsTab.keySave)).dy,
+          lessThan(tester
+              .getTopLeft(find.byKey(SensorLimitsTab.zoneReadingKey(rack)))
+              .dy));
 
       // The zone shows each of its units that measure, never one chart.
       expect(find.byKey(SensorLimitsTab.zoneReadingKey(rack)), findsOneWidget);
@@ -134,22 +172,23 @@ void main() {
       expect(find.textContaining('Leituras de '), findsNothing);
 
       // A unit that takes limits, and one that does not.
-      await reveal(tester, find.byKey(SensorLimitsTab.unitKey(rack)));
-      await tester.tap(find.byKey(SensorLimitsTab.unitKey(rack)));
-      await tester.pump(const Duration(milliseconds: 50));
+      await back(tester);
+      await open(tester, find.byKey(SensorLimitsTab.unitKey(rack)));
       expect(tester.takeException(), isNull);
       expect(find.textContaining('Usa o padrão de Sala de servidores'),
           findsOneWidget);
       // No extra step: its fields are there to change at once.
       expect(find.byKey(SensorLimitsTab.keyBack), findsNothing);
 
-      await reveal(tester, find.byKey(SensorLimitsTab.unitKey(siren)));
-      await tester.tap(find.byKey(SensorLimitsTab.unitKey(siren)));
-      await tester.pump(const Duration(milliseconds: 50));
+      await back(tester);
+      await open(tester, find.byKey(SensorLimitsTab.unitKey(siren)));
       expect(find.textContaining('não recebe limites'), findsWidgets);
       expect(tester.takeException(), isNull);
+      await back(tester);
 
       // The Zonas tab lays out too.
+      // Four tabs scroll on a phone: bring the first one back into view.
+      await reveal(tester, find.text('Zonas').first);
       await tester.tap(find.text('Zonas').first);
       await tester.pumpAndSettle(const Duration(milliseconds: 50));
       expect(tester.takeException(), isNull);
@@ -168,6 +207,7 @@ void main() {
   testWidgets('Salvar sends SET_LIMIT; the status follows what came back',
       (tester) async {
     await pump(tester, const Size(1280, 800));
+    await open(tester, find.byKey(SensorLimitsTab.zoneKey(1)));
     final save = find.byKey(SensorLimitsTab.keySave);
     // Nothing typed: nothing to save.
     expect(tester.widget<ButtonStyleButton>(save).onPressed, isNull);
@@ -186,8 +226,7 @@ void main() {
 
     // The Central's table holds it: confirmed by the Central, and the one
     // detector of the zone is still to take it.
-    final container =
-        ProviderScope.containerOf(tester.element(find.byType(SensorLimitsTab)));
+    final container = ProviderScope.containerOf(tester.element(save));
     container.read(table.notifier).state = LimitTable(
       rev: 2,
       zones: {1: link.sent.single.values},
@@ -198,10 +237,40 @@ void main() {
     expect(tester.widget<ButtonStyleButton>(save).onPressed, isNull);
     // Never the green check before the units said so.
     expect(find.byIcon(Icons.check_rounded), findsNothing);
+    // The Central never raised that detector's "waiting" flag: it holds
+    // these limits already — the line does not wait for ever.
+    await tester.pump(LimitSaveController.unitsSettle);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(status(), startsWith('Confirmado pela Central e pelo detector'));
+  });
+
+  testWidgets(
+      'the table never comes back: asked again, then said — Salvar free',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    await open(tester, find.byKey(SensorLimitsTab.zoneKey(1)));
+    final save = find.byKey(SensorLimitsTab.keySave);
+    await tester.tap(find.byType(Switch).first);
+    await tester.pump();
+    await tester.tap(save);
+    await tester.pump(const Duration(milliseconds: 20));
+    String status() =>
+        tester.widget<Text>(find.byKey(LimitStatusLine.keyText)).data!;
+    expect(status(), 'Enviando à Central…');
+    for (var i = 0; i < LimitSaveController.tableAsks; i++) {
+      await tester.pump(LimitSaveController.tableAskEvery);
+    }
+    expect(link.asked, LimitSaveController.tableAsks);
+    expect(status(), 'Enviando à Central…');
+    await tester.pump(LimitSaveController.tableAskEvery);
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(status(), contains('não devolveu a tabela'));
+    expect(tester.widget<ButtonStyleButton>(save).onPressed, isNotNull);
   });
 
   testWidgets('a zone lists its units; a tap opens that unit', (tester) async {
     await pump(tester, const Size(1280, 800));
+    await open(tester, find.byKey(SensorLimitsTab.zoneKey(1)));
     final row = find.byKey(SensorLimitsTab.zoneReadingKey(rack));
     await reveal(tester, row);
     await tester.tap(row);
@@ -214,8 +283,9 @@ void main() {
 
   testWidgets('a unit gets its own limits only through Salvar', (tester) async {
     await pump(tester, const Size(1280, 800));
-    await tester.tap(find.byKey(SensorLimitsTab.unitKey(rack)));
+    await tester.tap(find.byKey(SensorLimitsTab.zoneToggleKey(1)));
     await tester.pump(const Duration(milliseconds: 20));
+    await open(tester, find.byKey(SensorLimitsTab.unitKey(rack)));
     // Changing a value is what gives the unit its own limits.
     await tester.tap(find.byType(Switch).first);
     await tester.pump(const Duration(milliseconds: 20));
@@ -229,6 +299,96 @@ void main() {
     expect(find.textContaining('Usa o padrão de'), findsOneWidget);
     expect(link.deleted, isEmpty);
     await close(tester);
+  });
+
+  group('the unit\'s menu: "Limites dos sensores"', () {
+    const button = ValueKey('device-menu-limits');
+    // A screen with one thing to tap: it opens the menu of [mac].
+    Widget opener(String mac) => Scaffold(
+          body: Center(
+            child: Consumer(
+              builder: (context, ref, _) => TextButton(
+                onPressed: () => showDeviceMenuFor(context, ref, mac),
+                child: const Text('abrir'),
+              ),
+            ),
+          ),
+        );
+    Future<void> menu(WidgetTester tester) async {
+      await tester.tap(find.text('abrir'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    Future<void> limits(WidgetTester tester) async {
+      await tester.scrollUntilVisible(find.byKey(button), 60,
+          scrollable: find.byType(Scrollable).last);
+      await tester.tap(find.byKey(button));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    void hold(WidgetTester tester, LimitTable t) =>
+        ProviderScope.containerOf(tester.element(find.text('abrir')))
+            .read(table.notifier)
+            .state = t;
+
+    const warm = SafrLimitValues(
+        tempOn: true, tMinTenths: 180, tMaxTenths: 300, hMin: 20, hMax: 70);
+
+    for (final s in sizes.entries) {
+      testWidgets('the zone\'s default is what applies: it opens — ${s.key}',
+          (tester) async {
+        await pump(tester, s.value, home: opener(rack));
+        hold(tester, const LimitTable(rev: 2, zones: {1: warm}));
+        await menu(tester);
+        expect(tester.takeException(), isNull);
+        await limits(tester);
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(SensorLimitsTab.keyEditor), findsOneWidget);
+        expect(find.text('Sala de servidores'), findsWidgets);
+        expect(find.textContaining('Padrão da zona'), findsOneWidget);
+        await close(tester);
+      });
+    }
+
+    testWidgets('limits of its own are what applies: the unit opens',
+        (tester) async {
+      await pump(tester, const Size(800, 1280), home: opener(rack));
+      hold(tester,
+          const LimitTable(rev: 2, zones: {1: warm}, units: {rack: warm}));
+      await menu(tester);
+      await limits(tester);
+      expect(find.textContaining('Limites próprios'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await close(tester);
+    });
+
+    testWidgets('nothing applies yet: the unit opens, to give it limits',
+        (tester) async {
+      await pump(tester, const Size(800, 1280), home: opener(rack));
+      await menu(tester);
+      await limits(tester);
+      expect(find.textContaining('Usa o padrão de Sala de servidores'),
+          findsOneWidget);
+      await close(tester);
+    });
+
+    testWidgets('not for a unit that takes no limits, nor on a phone',
+        (tester) async {
+      await pump(tester, const Size(800, 1280), home: opener(siren));
+      await menu(tester);
+      expect(find.text('Abrir dispositivo'), findsOneWidget);
+      expect(find.byKey(button), findsNothing);
+      await close(tester);
+
+      await pump(tester, const Size(800, 1280),
+          home: opener(rack), phone: true);
+      await menu(tester);
+      expect(find.text('Abrir dispositivo'), findsOneWidget);
+      expect(find.byKey(button), findsNothing);
+      await close(tester);
+    });
   });
 }
 
@@ -259,5 +419,6 @@ class _FakeDownlink extends SafrDownlink {
   }
 
   @override
-  Future<void> sendGetLimits({int page = 0}) async {}
+  Future<void> sendGetLimits({int page = 0}) async => asked++;
+  int asked = 0;
 }

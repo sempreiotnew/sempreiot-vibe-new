@@ -940,3 +940,61 @@ class _TempChartPainter extends CustomPainter {
       old.grid != grid ||
       old.label != label;
 }
+
+/// "🔊 Tocando: evacuação" — the unit's own word (HEARTBEAT `OUT_STATE`,
+/// protocol §7.3), never anything the tablet inferred. Red for the
+/// evacuation, amber otherwise.
+class SounderPill extends StatelessWidget {
+  const SounderPill(this.word, {super.key, this.compact = false});
+
+  /// "evacuação" / "alerta" / "bipe" (`TopologyNode.soundingWord`).
+  final String word;
+
+  /// The size of a Dispositivos card's pills.
+  final bool compact;
+
+  /// The pill for [node], or null when it does not say it is sounding.
+  static Widget? of(TopologyNode node, {Key? key, bool compact = false}) {
+    final word = node.soundingWord;
+    return word == null ? null : SounderPill(word, key: key, compact: compact);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = word == 'evacuação' ? AppColors.error : AppColors.warning;
+    return Semantics(
+      label: 'Tocando: $word',
+      excludeSemantics: true,
+      child: Container(
+        padding: compact
+            ? const EdgeInsets.symmetric(horizontal: 7, vertical: 3)
+            : const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(compact ? 8 : 10),
+          border: Border.all(color: color.withValues(alpha: 0.45), width: 0.8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.volume_up_rounded,
+                size: compact ? 11 : 15, color: color),
+            SizedBox(width: compact ? 3 : 6),
+            Flexible(
+              child: Text(
+                'Tocando: $word',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: color,
+                  fontSize: compact ? 10.5 : 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

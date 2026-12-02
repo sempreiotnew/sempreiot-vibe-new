@@ -191,11 +191,22 @@ esp_err_t siot_config_factory_reset(void)
         memset(&s_code, 0, sizeof(s_code));
         s_has_code = false;
     }
-    /* The board's device table (siot_devtab, lifecycle §3) lives in its own
-     * namespace; a factory reset wipes it too. Absent on nodes: not an error. */
-    nvs_handle_t d;
-    if (nvs_open("siot_devtab", NVS_READWRITE, &d) == ESP_OK) {
-        if (nvs_erase_all(d) == ESP_OK) nvs_commit(d);
+    /* Everything else that belongs to the site lives in its own namespace and
+     * is wiped too, so a unit installed again starts empty (decided
+     * 2026-12-01: data left behind would act on the new site). On the board:
+     * the device table, the labels (zones, endereçamentos), the sensor limits,
+     * the rules and the actions. On a unit: its own limits. A namespace an
+     * image never wrote does not open: not an error. The names are the
+     * owners' (siot_devtab.h, siot_labels.h, siot_limits.h, siot_rules.h,
+     * siot_sensing.c) — this component sits below them and cannot include them. */
+    static const char *const site_ns[] = {"siot_devtab", "siot_labels", "siot_limits", "siot_rules", "siot_sense"};
+    for (size_t i = 0; i < sizeof(site_ns) / sizeof(site_ns[0]); i++) {
+        nvs_handle_t d;
+        if (nvs_open(site_ns[i], NVS_READWRITE, &d) != ESP_OK) continue;
+        if (nvs_erase_all(d) != ESP_OK || nvs_commit(d) != ESP_OK) {
+            ESP_LOGE(TAG, "factory reset: %s NOT erased", site_ns[i]);
+            if (err == ESP_OK) err = ESP_FAIL;
+        }
         nvs_close(d);
     }
     ESP_LOGW(TAG, "factory reset: %s erased (%s)", NVS_NS_INST, esp_err_to_name(err));

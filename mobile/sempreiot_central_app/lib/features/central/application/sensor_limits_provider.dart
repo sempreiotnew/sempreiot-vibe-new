@@ -104,7 +104,8 @@ final limitUnitsProvider =
 });
 
 /// The board's answer to a save.
-enum LimitAck { waiting, ok, refused, noAnswer }
+/// [noTable]: ACK ok, and the table holding it never came back.
+enum LimitAck { waiting, ok, refused, noAnswer, noTable }
 
 /// One save of this session (SET_LIMIT, or DEL_LIMIT when [values] is
 /// null) and what came back for it.
@@ -174,6 +175,7 @@ LimitSaveStatus limitSaveStatus({
         LimitSaveStatus(phase: LimitSavePhase.refused, refusal: save.refusal),
       LimitAck.noAnswer =>
         const LimitSaveStatus(phase: LimitSavePhase.noAnswer),
+      LimitAck.noTable => const LimitSaveStatus(phase: LimitSavePhase.noTable),
       _ => const LimitSaveStatus(phase: LimitSavePhase.sending),
     };
   }
@@ -206,12 +208,27 @@ LimitSaveStatus limitSaveStatus({
 /// The saves of this session, one per entry (the newest), and the sending.
 class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
   Timer? _ask;
+  int _asked = 0;
+  Timer? _settle;
+
+  /// How often the table is asked for again, and how many times, when the
+  /// Central took a save and its table did not come back.
+  static const tableAskEvery = Duration(seconds: 5);
+  static const tableAsks = 3;
+
+  /// After the Central's table came back: how long a unit's "waiting" flag
+  /// has to show up. The Central raises it in the same breath as the table;
+  /// a unit without it by then already holds these limits.
+  static const unitsSettle = Duration(seconds: 6);
 
   @override
   Map<LimitTarget, LimitSave> build() {
     ref.listen<LimitTable>(
         limitTableProvider, (_, table) => _tableChanged(table));
-    ref.onDispose(() => _ask?.cancel());
+    ref.onDispose(() {
+      _ask?.cancel();
+      _settle?.cancel();
+    });
     return const {};
   }
 
@@ -269,13 +286,8 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
       // ACKed and no table yet: ask for it once (the pages may have been
       // lost on the cable).
       if (r.ok && state[target]?.centralAt == null) {
-        _ask?.cancel();
-        _ask = Timer(const Duration(seconds: 5), () {
-          if (state.values
-              .any((s) => s.ack == LimitAck.ok && s.centralAt == null)) {
-            ref.read(safrDownlinkProvider).sendGetLimits();
-          }
-        });
+        _asked = 0;
+        _askAgain();
       }
     }
     await ref.read(appDatabaseProvider).addAudit(
@@ -298,6 +310,58 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
 
   void _put(LimitSave s) => state = {...state, s.target: s};
 
+  bool get _tableOwed =>
+      state.values.any((s) => s.ack == LimitAck.ok && s.centralAt == null);
+
+  /// The Central took a save and its table is not here: ask for it, a few
+  /// times (the pages are not acknowledged frames: one may be lost on the
+  /// cable). Then say so and stop — never "Enviando…" for ever.
+  void _askAgain() {
+    _ask?.cancel();
+    _ask = Timer(tableAskEvery, () {
+      if (!_tableOwed) return;
+      if (_asked >= tableAsks) {
+        state = {
+          for (final e in state.entries)
+            e.key: e.value.ack == LimitAck.ok && e.value.centralAt == null
+                ? e.value.copyWith(ack: LimitAck.noTable)
+                : e.value,
+        };
+        return;
+      }
+      _asked++;
+      ref.read(safrDownlinkProvider).sendGetLimits();
+      _askAgain();
+    });
+  }
+
+  /// [unitsSettle] after a table arrived: a unit the entry reaches whose
+  /// flag is not raised holds the limits already (it confirmed before this
+  /// tablet saw the flag, or nothing changed for it).
+  void _settleUnits() {
+    final nodes = ref.read(topologyProvider);
+    final table = ref.read(limitTableProvider);
+    final now = DateTime.now().toUtc();
+    var changed = false;
+    final next = {...state};
+    for (final e in state.entries) {
+      final s = e.value;
+      if (s.centralAt == null || !table.holds(s.target, s.values)) continue;
+      final quiet = {
+        for (final n in limitUnitsOf(s.target, nodes, table))
+          if (!n.pendingLimits && !s.done.contains(n.mac)) n.mac
+      };
+      if (quiet.isEmpty) continue;
+      next[e.key] = s.copyWith(
+        armed: {...s.armed, ...quiet},
+        done: {...s.done, ...quiet},
+        lastUnitAt: s.lastUnitAt ?? now,
+      );
+      changed = true;
+    }
+    if (changed) state = next;
+  }
+
   void _tableChanged(LimitTable table) {
     var changed = false;
     final next = {...state};
@@ -307,11 +371,18 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
       if (s.centralAt == null &&
           s.ack != LimitAck.refused &&
           table.holds(s.target, s.values)) {
-        next[e.key] = s.copyWith(centralAt: now);
+        // A table that came late still counts.
+        next[e.key] = s.copyWith(
+            centralAt: now,
+            ack: s.ack == LimitAck.noTable ? LimitAck.ok : null);
         changed = true;
       }
     }
-    if (changed) state = next;
+    if (changed) {
+      state = next;
+      _settle?.cancel();
+      _settle = Timer(unitsSettle, _settleUnits);
+    }
     // Every acknowledged save is held: no need to ask for the table again.
     if (!next.values.any((s) => s.ack == LimitAck.ok && s.centralAt == null)) {
       _ask?.cancel();

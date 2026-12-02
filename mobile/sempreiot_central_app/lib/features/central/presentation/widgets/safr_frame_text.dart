@@ -75,6 +75,9 @@ SafrLogGroup safrLogGroup(SafrMsgType t) => switch (t) {
       SafrMsgType.deviceTable ||
       SafrMsgType.labelTable ||
       SafrMsgType.limitTable ||
+      SafrMsgType.ruleTable ||
+      SafrMsgType.actionTable ||
+      SafrMsgType.ruleEvent ||
       SafrMsgType.code =>
         SafrLogGroup.installation,
       SafrMsgType.otaPushBegin ||
@@ -125,6 +128,9 @@ SafrFrameLook safrFrameLook(SafrWireFrame f) {
     SafrDeviceTablePayload _ => (color: _install, chip: 'TABLE', name: name),
     SafrLabelTablePayload _ => (color: _install, chip: 'LABELS', name: name),
     SafrLimitTablePayload _ => (color: _install, chip: 'LIMITS', name: name),
+    SafrRuleTablePayload _ => (color: _install, chip: 'RULES', name: name),
+    SafrActionTablePayload _ => (color: _install, chip: 'ACTIONS', name: name),
+    SafrRuleEventPayload _ => (color: _install, chip: 'RULE', name: name),
     SafrCodePayload _ => (color: _install, chip: 'CODE', name: name),
     SafrParentProbePayload _ => (color: _topology, chip: 'PROBE', name: name),
     SafrParentOfferPayload _ => (color: _topology, chip: 'OFFER', name: name),
@@ -251,6 +257,18 @@ String safrFrameSummary(SafrWireFrame f) {
           '${p.total} · rev ${p.rev}';
     case SafrLimitTablePayload p:
       return 'limites ${p.page}/${p.pageCount} · ${p.total} · rev ${p.rev}';
+    case SafrRuleTablePayload p:
+      return 'regras ${p.page}/${p.pageCount} · ${p.total} · rev ${p.rev}';
+    case SafrActionTablePayload p:
+      return 'ações ${p.page}/${p.pageCount} · ${p.total} · rev ${p.rev}';
+    case SafrRuleEventPayload p:
+      return '${p.isFloor ? 'piso de segurança' : 'regra id ${p.ruleId}'} · '
+          '${switch (p.what) {
+        SafrRuleEventWhat.fired => 'disparou',
+        SafrRuleEventWhat.ended => 'terminou',
+        SafrRuleEventWhat.conditionFalse => 'condição não atendida',
+        SafrRuleEventWhat.noOutput => 'nenhuma saída',
+      }} · ${p.units.length} unid.';
     case SafrOutageReportPayload p:
       return p.describe();
     case SafrUnknownPayload p:

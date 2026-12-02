@@ -29,4 +29,6 @@ the file server and the rollout; hooks: `siot_coordinator_set_ota_sink`, `_set_o
 that is on by default, because every product image must be updatable.
 `siot_ota_pull` (2026-09-30): the pull of an image from the board and the pending record — what was installed and what this boot means (self-test / rolled back / an OK never acknowledged) — shared by `siot_ota_node` and `siot_ota_leaf`. `siot_ota_leaf` (2026-09-30, protocol §13.5): the battery unit's side — answers the offer that rode its parent's heartbeat ACK, pulls as a Wi-Fi station on the parent's SoftAP, sleeps, self-tests on the next wake; plugged into `siot_leafcore` through `siot_leafcore_set_ota`, the way `siot_ota_node` plugs into the netcore's command hook.
 
-Planned: `siot_sensing`, `siot_alarm_engine`, `siot_siren`.
+`siot_siren` (2026-12-01, protocol §14.13, v3.18; written, not run on units): the sounder on a unit — `SOUND`, `SILENCE`, `RESET`, what replaces what, the timed stop, the three patterns on the product's optional `sounder` pin (`tools/pinmap/pinmap.yaml`; none today: state only), `OUT_STATE` bits 4–6 in the heartbeat and `CAPS` SOUNDER. Node image, behind `CONFIG_SIOT_FEATURE_SIREN`; active only on a siren (`0x0201`) and on the bench devkit (`0x02FF`). `src/siren_logic.c` is the pure half, host-tested in `test_siren.c`; hooks: `siot_netcore_set_sounder_hook`, `siot_netcore_set_out_state`, `siot_netcore_add_caps`. It never touches the status LED.
+
+Planned: `siot_sensing`, `siot_alarm_engine`.

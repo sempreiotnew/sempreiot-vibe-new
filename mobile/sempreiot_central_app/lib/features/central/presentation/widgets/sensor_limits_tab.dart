@@ -25,30 +25,18 @@ final configEditorRoleProvider =
 /// What the editor shows: a zone's default, a unit, or the units with no
 /// zone.
 class _Pick {
-  const _Pick.zone(int this.zoneId)
-      : mac = null,
-        unzoned = false;
-  const _Pick.unit(String this.mac)
-      : zoneId = null,
-        unzoned = false;
-  const _Pick.unzoned()
-      : zoneId = null,
-        mac = null,
-        unzoned = true;
+  const _Pick.zone(int this.zoneId) : mac = null;
+  const _Pick.unit(String this.mac) : zoneId = null;
 
   final int? zoneId;
   final String? mac;
-  final bool unzoned;
 
   @override
   bool operator ==(Object other) =>
-      other is _Pick &&
-      other.zoneId == zoneId &&
-      other.mac == mac &&
-      other.unzoned == unzoned;
+      other is _Pick && other.zoneId == zoneId && other.mac == mac;
 
   @override
-  int get hashCode => Object.hash(zoneId, mac, unzoned);
+  int get hashCode => Object.hash(zoneId, mac);
 }
 
 /// "Limites dos sensores" (phase 4 brief §9.4, protocol §15): per zone a
@@ -78,11 +66,84 @@ class SensorLimitsTab extends ConsumerStatefulWidget {
 }
 
 class _SensorLimitsTabState extends ConsumerState<SensorLimitsTab> {
-  _Pick? _pick;
-
   /// What was typed and not yet held by the Central, per entry. A unit's
-  /// draft is also how "limites próprios" starts before it is saved.
+  /// draft is also how "limites próprios" starts before it is saved. Kept
+  /// here so the list marks them while the editor is closed.
   final _drafts = <LimitTarget, SafrLimitValues>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final zones = ref.watch(labelIndexProvider).of(SafrLabelKind.zone);
+    final nodes = [
+      for (final n in ref.watch(topologyProvider))
+        if (n.layer != 0 && !n.retired) n,
+    ];
+    final table = ref.watch(limitTableProvider);
+    // The list only: a zone or a unit opens on its own screen, with its
+    // limits first and its readings and chart under them (2026-12-02).
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: _WherePane(
+            zones: zones,
+            nodes: nodes,
+            table: table,
+            drafts: _drafts,
+            pick: null,
+            onPick: _open,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _open(_Pick pick) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => _LimitEditorPage(pick: pick, drafts: _drafts),
+    ));
+    if (mounted) setState(() {}); // the drafts it left
+  }
+}
+
+/// The limits that apply to [node] now, on their own screen — the way in
+/// from the unit's menu (2026-12-03): its own entry when it has one, else
+/// its zone's default when the Central holds one, else the unit itself
+/// (nothing applies yet; limits of its own can be given there).
+Route<void> limitEditorRouteFor(TopologyNode node, LimitTable table) {
+  final zoneId = node.zoneId ?? 0;
+  final byZone = !table.units.containsKey(node.mac) &&
+      zoneId != 0 &&
+      table.zones.containsKey(zoneId);
+  // What is typed there and not saved lives with the screen.
+  final drafts = <LimitTarget, SafrLimitValues>{};
+  return MaterialPageRoute<void>(
+    builder: (_) => _LimitEditorPage(
+      pick: byZone ? _Pick.zone(zoneId) : _Pick.unit(node.mac),
+      drafts: drafts,
+    ),
+  );
+}
+
+/// One zone's default or one unit's limits, on its own screen: the limits
+/// and "Salvar na Central" first, the readings and the chart under them.
+class _LimitEditorPage extends ConsumerStatefulWidget {
+  const _LimitEditorPage({required this.pick, required this.drafts});
+
+  final _Pick pick;
+
+  /// The tab's drafts, shared.
+  final Map<LimitTarget, SafrLimitValues> drafts;
+
+  @override
+  ConsumerState<_LimitEditorPage> createState() => _LimitEditorPageState();
+}
+
+class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
+  late _Pick _pick = widget.pick;
+  Map<LimitTarget, SafrLimitValues> get _drafts => widget.drafts;
   bool _busy = false;
 
   @override
@@ -93,68 +154,35 @@ class _SensorLimitsTabState extends ConsumerState<SensorLimitsTab> {
         if (n.layer != 0 && !n.retired) n,
     ];
     final table = ref.watch(limitTableProvider);
-    final pick = _effectivePick(zones, nodes);
-
-    final where = _WherePane(
-      zones: zones,
-      nodes: nodes,
-      table: table,
-      drafts: _drafts,
-      pick: pick,
-      onPick: (p) => setState(() => _pick = p),
-    );
-    final editor = pick == null
-        ? const _NothingYet()
-        : _editorFor(pick, zones, nodes, table);
-
-    return LayoutBuilder(builder: (context, c) {
-      if (c.maxWidth >= SensorLimitsTab.twoPaneWidth) {
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: c.maxWidth >= 1100 ? 340 : 290,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 16, 8, 24),
-                child: where,
-              ),
+    // Opened on its own (from a unit's menu), nothing else holds who
+    // unlocked editing: kept for as long as this screen is open.
+    ref.listen(configEditorRoleProvider, (_, __) {});
+    final pick = _pick;
+    // Its zone was deleted or its unit removed while this was open.
+    final there =
+        (pick.zoneId != null && zones.any((z) => z.id == pick.zoneId)) ||
+            (pick.mac != null && nodes.any((n) => n.mac == pick.mac));
+    return Scaffold(
+      appBar: AppBar(title: const Text('Limites dos sensores')),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 900),
+              child: there
+                  ? _editorFor(pick, zones, nodes, table)
+                  : const _NothingYet(),
             ),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(8, 16, 16, 24),
-                child: editor,
-              ),
-            ),
-          ],
-        );
-      }
-      return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [where, const SizedBox(height: 20), editor],
+          ),
         ),
-      );
-    });
-  }
-
-  /// The pick, or the first zone; a pick whose zone or unit is gone falls
-  /// back too.
-  _Pick? _effectivePick(List<SafrLabel> zones, List<TopologyNode> nodes) {
-    final p = _pick;
-    if (p != null) {
-      if (p.unzoned) return p;
-      if (p.zoneId != null && zones.any((z) => z.id == p.zoneId)) return p;
-      if (p.mac != null && nodes.any((n) => n.mac == p.mac)) return p;
-    }
-    if (zones.isNotEmpty) return _Pick.zone(zones.first.id);
-    if (nodes.any((n) => (n.zoneId ?? 0) == 0)) return const _Pick.unzoned();
-    return null;
+      ),
+    );
   }
 
   Widget _editorFor(_Pick pick, List<SafrLabel> zones, List<TopologyNode> nodes,
       LimitTable table) {
-    if (pick.unzoned) return const _UnzonedNote();
     final linkUp = ref.watch(serialLinkProvider) == SerialLinkStatus.connected;
     String zoneName(int? id) =>
         zones.where((z) => z.id == id).map((z) => z.name).firstOrNull ??
@@ -446,7 +474,7 @@ class _WherePaneState extends State<_WherePane> {
               count: unzoned.length,
               open: _open.contains(0),
               active: false,
-              selected: picked?.unzoned ?? false,
+              selected: false,
               onTap: () => _toggle(0),
               onToggle: () => _toggle(0),
             ),
@@ -771,7 +799,8 @@ class _ZoneUnitReading extends StatelessWidget {
                             fontSize: 12,
                           ),
                         ),
-                        if (warnings.isNotEmpty) ...[
+                        if (warnings.isNotEmpty ||
+                            node.soundingWord != null) ...[
                           const SizedBox(height: 4),
                           Wrap(
                             spacing: 6,
@@ -779,6 +808,10 @@ class _ZoneUnitReading extends StatelessWidget {
                             children: [
                               for (final w in warnings)
                                 LimitWarningPill(w, compact: true),
+                              // Its sounder, by its own word (§7.3).
+                              if (SounderPill.of(node, compact: true)
+                                  case final pill?)
+                                pill,
                             ],
                           ),
                         ],
@@ -957,34 +990,7 @@ class _Editor extends StatelessWidget {
             );
           }),
         ),
-        const SizedBox(height: 14),
-        const FireRuleNotice(),
-        if (zoneUnits case final units? when units.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          Text(
-            'Leituras agora, por dispositivo · toque em um para ver o '
-            'gráfico e os limites dele',
-            style: TextStyle(color: context.textSecondary, fontSize: 12.5),
-          ),
-          const SizedBox(height: 6),
-          for (final n in units)
-            _ZoneUnitReading(
-              key: SensorLimitsTab.zoneReadingKey(n.mac),
-              node: n,
-              own: ownUnits.contains(n.mac),
-              onTap: () => onOpenUnit?.call(n.mac),
-            ),
-        ],
-        if (chartNode case final n?) ...[
-          const SizedBox(height: 16),
-          Text(
-            'Leituras de ${deviceDisplayName(n)} · as linhas tracejadas são '
-            'os limites que a Central confirmou',
-            style: TextStyle(color: context.textSecondary, fontSize: 12.5),
-          ),
-          const SizedBox(height: 6),
-          DeviceTempSection(node: n),
-        ],
+        // Salvar stays beside the limits: nothing to scroll past.
         const SizedBox(height: 16),
         Wrap(
           spacing: 16,
@@ -1018,6 +1024,34 @@ class _Editor extends StatelessWidget {
             'Conecte a Central (cabo USB) para salvar.',
             style: TextStyle(color: AppColors.trouble, fontSize: 13),
           ),
+        ],
+        const SizedBox(height: 14),
+        const FireRuleNotice(),
+        if (zoneUnits case final units? when units.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Text(
+            'Leituras agora, por dispositivo · toque em um para ver o '
+            'gráfico e os limites dele',
+            style: TextStyle(color: context.textSecondary, fontSize: 12.5),
+          ),
+          const SizedBox(height: 6),
+          for (final n in units)
+            _ZoneUnitReading(
+              key: SensorLimitsTab.zoneReadingKey(n.mac),
+              node: n,
+              own: ownUnits.contains(n.mac),
+              onTap: () => onOpenUnit?.call(n.mac),
+            ),
+        ],
+        if (chartNode case final n?) ...[
+          const SizedBox(height: 16),
+          Text(
+            'Leituras de ${deviceDisplayName(n)} · as linhas tracejadas são '
+            'os limites que a Central confirmou',
+            style: TextStyle(color: context.textSecondary, fontSize: 12.5),
+          ),
+          const SizedBox(height: 6),
+          DeviceTempSection(node: n),
         ],
         const SizedBox(height: 12),
         Text(
@@ -1127,34 +1161,6 @@ class _NothingYet extends StatelessWidget {
             const FireRuleNotice(),
           ],
         ),
-      );
-}
-
-class _UnzonedNote extends StatelessWidget {
-  const _UnzonedNote();
-
-  @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Sem zona',
-            style: TextStyle(
-              color: context.textPrimary,
-              fontSize: 21,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Dispositivos sem zona não têm padrão. Escolha um deles para '
-            'dar limites próprios, ou coloque-o numa zona na aba Zonas.',
-            style: TextStyle(
-                color: context.textSecondary, fontSize: 14, height: 1.4),
-          ),
-          const SizedBox(height: 16),
-          const FireRuleNotice(),
-        ],
       );
 }
 

@@ -1104,6 +1104,12 @@ class _WireDetailScaffold extends ConsumerWidget {
         v2.SafrMsgType.limitTable =>
           'Limites de temperatura e umidade guardados na Central, por zona '
               'e por dispositivo (§15.3).',
+        v2.SafrMsgType.ruleTable =>
+          'Regras de causa e efeito guardadas na Central (§14.4).',
+        v2.SafrMsgType.actionTable =>
+          'Ações criadas pelo usuário, guardadas na Central (§14.11).',
+        v2.SafrMsgType.ruleEvent =>
+          'O que a Central fez com uma regra, na hora em que fez (§14.12).',
         v2.SafrMsgType.unknown => null,
       };
 
@@ -1213,6 +1219,9 @@ class _WireDetailScaffold extends ConsumerWidget {
         v2p.SafrEventCode.sensorWet =>
           'Sensor molhado: umidade ≥ 99,7 % — as leituras da unidade não '
               'são confiáveis. Limpa com RESTORE de FAULT_CODE 6.',
+        v2p.SafrEventCode.sounderOn =>
+          'Sirene acionada: a unidade recebeu SOUND e está em alarme até o '
+              'rearme (§14.13). Não é causa de incêndio.',
         v2p.SafrEventCode.smokeRising => 'Fumaça subindo — pré-alarme.',
         v2p.SafrEventCode.manualTest =>
           'Teste manual (botão) — distinto de alarme real (NFPA 72).',
@@ -1434,6 +1443,21 @@ class _WireDetailScaffold extends ConsumerWidget {
                     'zona) na Central (§15.3).',
               v2p.SafrCommand.getLimits =>
                 'Pede a tabela de limites (resposta: LIMITS).',
+              v2p.SafrCommand.sound =>
+                'Aciona a sirene de um dispositivo: modo e duração '
+                    '(§14.13). Enviado pela Central como efeito de uma regra.',
+              v2p.SafrCommand.setRule =>
+                'Grava na Central uma regra de causa e efeito (§14.3).',
+              v2p.SafrCommand.delRule => 'Apaga uma regra da Central.',
+              v2p.SafrCommand.getRules =>
+                'Pede a tabela de regras (resposta: RULES).',
+              v2p.SafrCommand.setAction =>
+                'Grava na Central uma ação criada pelo usuário (§14.11).',
+              v2p.SafrCommand.delAction =>
+                'Apaga uma ação da Central (recusado enquanto uma regra a '
+                    'usa).',
+              v2p.SafrCommand.getActions =>
+                'Pede a tabela de ações (resposta: ACTIONS).',
               null => 'Código que este app não conhece.',
             },
           ),

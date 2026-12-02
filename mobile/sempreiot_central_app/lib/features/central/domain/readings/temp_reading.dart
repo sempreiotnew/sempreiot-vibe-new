@@ -1,3 +1,4 @@
+import '../limits/sensor_limits.dart';
 import '../safr/safr_v2_payloads.dart';
 
 // Temperature and humidity as the units report them (phase 5 brief §4.6,
@@ -171,6 +172,18 @@ String? heatAlarmWords(SafrEventCode code, int? tempTenths) {
   };
 }
 
+/// A siren's alarm (SOUNDER_ON, protocol §14.13 v3.19), in words: the unit
+/// is in alarm because it was told to sound.
+const sounderOnWords = 'Sirene acionada';
+
+/// Why an alarm is held, in words, when its code says so: a heat alarm with
+/// its reading ([heatAlarmWords]) or a siren that was told to sound. Null
+/// for a code that says no more than "em alarme".
+String? alarmCauseWords(SafrEventCode code, int? tempTenths) =>
+    code == SafrEventCode.sounderOn
+        ? sounderOnWords
+        : heatAlarmWords(code, tempTenths);
+
 /// The humidity trouble (SENSOR_WET), in words.
 const sensorWetWords = 'Sensor molhado';
 
@@ -196,23 +209,76 @@ String? limitClearedWords(SafrEventCode code) => switch (code) {
       _ => null,
     };
 
-/// The line of an event of a limit code, with the reading it carried:
-/// "Temperatura alta — 31,2 °C", "Umidade normal de novo — 64 %". Null for
-/// a code that is not a limit.
+/// The limit a line was judged against, in words: "limite próprio: máx.
+/// 30,0 °C", "limite da zona Câmara fria: mín. 30 %". Empty for a code that
+/// is not a limit.
+String limitStampWords(SafrEventCode code, LimitStamp limit) {
+  final (String side, String value) = switch (code) {
+    SafrEventCode.tempHigh => ('máx.', tempText(limit.value)),
+    SafrEventCode.tempLow => ('mín.', tempText(limit.value)),
+    SafrEventCode.humidityHigh => ('máx.', humidityText(limit.value)),
+    SafrEventCode.humidityLow => ('mín.', humidityText(limit.value)),
+    _ => ('', ''),
+  };
+  if (side.isEmpty) return '';
+  final whose = limit.own
+      ? 'limite próprio'
+      : limit.zoneName == null
+          ? 'limite da zona'
+          : 'limite da zona ${limit.zoneName}';
+  return '$whose: $side $value';
+}
+
+/// The reading an event of a limit [code] carried, in words: its
+/// temperature for a temperature code, its humidity for a humidity code.
+/// Null when the event did not carry it, or for a code that is not a limit.
+String? limitReadingText(SafrEventCode code,
+    {int? tempTenths, int? humidityPct}) {
+  if (!code.isLimit) return null;
+  final humidity =
+      code == SafrEventCode.humidityHigh || code == SafrEventCode.humidityLow;
+  return humidity
+      ? (humidityPct == null ? null : humidityText(humidityPct))
+      : (tempTenths == null ? null : tempText(tempTenths));
+}
+
+/// The line of an event of a limit code, with the reading it carried and —
+/// when the line kept it ([limit], 2026-12-03) — the limit it was judged
+/// against: "Temperatura alta — 31,2 °C (limite próprio: máx. 30,0 °C)",
+/// "Umidade normal de novo — 64 %". Null for a code that is not a limit.
 String? limitEventWords(
   SafrEventCode code, {
   required bool cleared,
   int? tempTenths,
   int? humidityPct,
+  LimitStamp? limit,
 }) {
   final words = cleared ? limitClearedWords(code) : limitWarningWords(code);
   if (words == null) return null;
-  final humidity =
-      code == SafrEventCode.humidityHigh || code == SafrEventCode.humidityLow;
-  final reading = humidity
-      ? (humidityPct == null ? null : humidityText(humidityPct))
-      : (tempTenths == null ? null : tempText(tempTenths));
-  return reading == null ? words : '$words — $reading';
+  final reading =
+      limitReadingText(code, tempTenths: tempTenths, humidityPct: humidityPct);
+  if (reading == null) return words;
+  return limit == null
+      ? '$words — $reading'
+      : '$words — $reading (${limitStampWords(code, limit)})';
+}
+
+/// What a rule's line says of the reading behind its cause (RULE_EVENT
+/// carries none: it is the unit's own EVENT's): "28 %, limite da zona
+/// Câmara fria: mín. 30 %"; [ended]: the reading the warning ended at —
+/// "agora 34 %, …". Null when there is no reading to say.
+String? ruleCauseReadingWords(
+  SafrEventCode code, {
+  required bool ended,
+  int? tempTenths,
+  int? humidityPct,
+  LimitStamp? limit,
+}) {
+  final reading =
+      limitReadingText(code, tempTenths: tempTenths, humidityPct: humidityPct);
+  if (reading == null) return null;
+  final said = ended ? 'agora $reading' : reading;
+  return limit == null ? said : '$said, ${limitStampWords(code, limit)}';
 }
 
 /// The active limit warnings of a unit (`MeshDevices.limitWarnings` bits),
