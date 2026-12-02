@@ -19,7 +19,8 @@ static const char *TAG = "siot_devtab";
  * load (no migration code, ever — brief phase 4 §2.2 item 6); the entry comes
  * back from the unit's next frame and the tablet's "Reenviar nomes à placa".
  * Bump DEVTAB_REC_VER on any change of this struct. */
-#define DEVTAB_REC_VER 3 /* 1 = v3.2 fields, 2 = + product (v3.5), 3 = ids, no zone string (v3.8) */
+#define DEVTAB_REC_VER 4 /* 1 = v3.2 fields, 2 = + product (v3.5), 3 = ids, no zone string (v3.8),
+                          * 4 = + caps (v3.17) */
 typedef struct __attribute__((packed)) {
     uint8_t  ver;          /* DEVTAB_REC_VER */
     uint8_t  role;
@@ -33,6 +34,7 @@ typedef struct __attribute__((packed)) {
     uint16_t zone_id;      /* label ids (spec §14.1), 0 = none */
     uint16_t address_id;
     uint8_t  link;         /* SAFR_DT_LINK_* */
+    uint16_t caps;         /* CAPS (spec §7.11 v3.17), 0 = not stated */
 } devtab_rec_t;
 
 _Static_assert(SIOT_DEVTAB_FW_MAX_LEN == SAFR_FW_MAX_LEN, "devtab fw length follows the wire");
@@ -209,6 +211,7 @@ static void fill(const slot_t *s, int64_t now_ms, siot_devtab_entry_t *out)
     out->zone_id = s->rec.zone_id;
     out->address_id = s->rec.address_id;
     out->link = s->rec.link;
+    out->caps = s->rec.caps;
     out->layer = s->layer;
 }
 
@@ -309,6 +312,20 @@ esp_err_t siot_devtab_set_product(const uint8_t mac[6], uint16_t product, uint8_
     return err;
 }
 
+esp_err_t siot_devtab_set_caps(const uint8_t mac[6], uint16_t caps)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    slot_t *s = find(mac);
+    if (s == NULL) { xSemaphoreGive(s_lock); return ESP_ERR_NOT_FOUND; }
+    esp_err_t err = ESP_OK;
+    if (s->rec.caps != caps) {
+        s->rec.caps = caps;
+        err = persist(s);
+    }
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
 static void copy_name(devtab_rec_t *rec, const char *name)
 {
     strlcpy(rec->name, name ? name : "", sizeof(rec->name));
@@ -400,12 +417,30 @@ bool siot_devtab_uses_label(uint8_t kind, uint16_t id)
     bool used = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (size_t i = 0; i < SIOT_DEVTAB_CAP && !used; i++) {
-        if (!s_tab[i].used) continue;
+        if (!s_tab[i].used || s_tab[i].rec.stored_state == SIOT_DEV_RETIRED) continue;
         const uint16_t have = kind == SAFR_LABEL_ZONE ? s_tab[i].rec.zone_id : s_tab[i].rec.address_id;
         used = have == id;
     }
     xSemaphoreGive(s_lock);
     return used;
+}
+
+size_t siot_devtab_clear_label(uint8_t kind, uint16_t id)
+{
+    if (id == SAFR_LABEL_ID_NONE) return 0;
+    size_t n = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (size_t i = 0; i < SIOT_DEVTAB_CAP; i++) {
+        if (!s_tab[i].used) continue;
+        const bool zone = kind == SAFR_LABEL_ZONE; /* the record is packed: no pointer into it */
+        if ((zone ? s_tab[i].rec.zone_id : s_tab[i].rec.address_id) != id) continue;
+        if (zone) s_tab[i].rec.zone_id = SAFR_LABEL_ID_NONE;
+        else s_tab[i].rec.address_id = SAFR_LABEL_ID_NONE;
+        (void)persist(&s_tab[i]);
+        n++;
+    }
+    xSemaphoreGive(s_lock);
+    return n;
 }
 
 esp_err_t siot_devtab_retire(const uint8_t mac[6], bool pending_decommission)
@@ -487,6 +522,35 @@ esp_err_t siot_devtab_clear_flags(const uint8_t mac[6], uint8_t flags)
     }
     xSemaphoreGive(s_lock);
     return err;
+}
+
+esp_err_t siot_devtab_set_flags(const uint8_t mac[6], uint8_t flags)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    slot_t *s = find(mac);
+    if (s == NULL) { xSemaphoreGive(s_lock); return ESP_ERR_NOT_FOUND; }
+    esp_err_t err = ESP_OK;
+    if ((s->rec.flags & flags) != flags) {
+        s->rec.flags |= flags;
+        err = persist(s);
+    }
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+size_t siot_devtab_macs_in_zone(uint16_t zone_id, uint8_t (*out)[6], size_t max)
+{
+    if (zone_id == SAFR_LABEL_ID_NONE) return 0;
+    size_t n = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (size_t i = 0; i < SIOT_DEVTAB_CAP && n < max; i++) {
+        if (!s_tab[i].used || s_tab[i].rec.zone_id != zone_id || s_tab[i].rec.stored_state == SIOT_DEV_RETIRED) {
+            continue;
+        }
+        memcpy(out[n++], s_tab[i].mac, 6);
+    }
+    xSemaphoreGive(s_lock);
+    return n;
 }
 
 size_t siot_devtab_snapshot(siot_devtab_entry_t *out, size_t max, int64_t now_ms)

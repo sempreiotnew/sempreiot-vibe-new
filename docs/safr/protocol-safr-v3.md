@@ -75,6 +75,32 @@ here. Do **not** keep divergent layout comments in code — cite this file inste
   the HEARTBEAT at offset 23 (§7.3), a battery unit's heartbeat growing from 20 to 24 bytes with the
   three mains-only bytes sent as "nothing". Additive, `VER` unchanged: an older central shows the two
   codes as unknown events of their severity and reads the first bytes of the longer heartbeat.
+  Revision **3.17** (2026-11-30, `docs/phases-development/phase4-cause-and-effect-brief.md` §9,
+  slice 1 — **specified, not implemented**) adds the **sensor limits** (§15): the user's own minimum
+  and maximum temperature and humidity, per zone and per unit, kept on the board and **checked on the
+  unit** — four ALERT codes `TEMP_HIGH` `0x0F`, `TEMP_LOW` `0x10`, `HUMIDITY_HIGH` `0x11`,
+  `HUMIDITY_LOW` `0x12` (§7.1.2), the board's limit table (`SET_LIMIT` / `DEL_LIMIT` / `GET_LIMITS`,
+  `LIMIT_TABLE` `0x1A`), the unit's own limits (`SET_LIMITS`, `COMMAND 0x09`), ACK `DETAIL 0x0A`;
+  and the unit's **capabilities** (`CAPS`, §7.11) at the end of `NAME_ANNOUNCE` and of every
+  `DEVICE_TABLE` entry (`format = 3`), with the entry flag `PENDING_LIMITS`. The fire rules of §7.1.6
+  are untouched. It also aligns §14 with the decision of 2026-11-30 (brief §9.11): with the board
+  unreachable **every** sounder sounds on **every** fire ALARM, and the root reflects every ALARM
+  down the tree (§14.9) so that it reaches them. Additive, `VER` unchanged: an older central shows
+  the four codes as unknown ALERTs; a unit that sends no `CAPS` is never sent `SET_LIMITS`.
+  Revision **3.18** (2026-12-01, brief §9.13) makes **cause-and-effect run on the board** (§14): the
+  RULE record is replaced (68 bytes: which event fires it, up to 4 outputs, an action id, how long it
+  lasts, up to 2 conditions — §14.3), the board evaluates rules on fire alarms **and** on the limit
+  warnings of §15 (§14.6), the **action table** (`SET_ACTION` / `DEL_ACTION` / `GET_ACTIONS`
+  `0x2A`–`0x2C`, `ACTION_TABLE` `0x1B`, §14.11), `RULE_EVENT` `0x1C` (what the board did, §14.12),
+  the unit's sounder (`SOUND`, §14.13) and one more `HEARTBEAT` byte, `OUT_STATE` (§7.3): the unit's
+  active limit warnings and what its sounder is doing. **Not in 3.18:** the root's reflector (§14.9)
+  and the units' own cause lists (`SET_LINKS`, §14.5) — so with the board unreachable nothing sounds
+  yet; that is the next revision. `VER` unchanged; the 30-byte RULE of 3.8 was never implemented.
+  Revision **3.19** (2026-12-02) makes **a siren that was told to sound a unit in ALARM**: one more
+  EVENT_CODE, `SOUNDER_ON` (`0x13`, §7.1.2), raised by the siren on a `SOUND` that starts `MODE` 1 or 2
+  (§14.13). It latches and is rearmed like every alarm; it is an effect, never a FIRE cause (§14.6).
+  The board, every mains unit and the tablet take it together. Also in 3.19, board only: **a rearmed
+  unit sounds again while its cause is still there** (§14.10 item 10). `VER` unchanged.
 - Status: implemented (uplink + downlink + journal backfill); v3.2 additions: implemented, bench pending;
   v3.3: implemented; **v3.4: specified, firmware Phase 2 (`docs/phases-development/phase2-leaf-brief.md`)**
 - Supersedes: SAFR v2 (`VER = 0x02` — decode-only for stored packets) and
@@ -400,6 +426,7 @@ Sentinels for "not available": `0xFF` (uint8), `0xFFFF` (uint16), `0x7FFF` (int1
 | 0x17 | RULE_TABLE *(v3.8)* | uplink (board → central, serial only) | paged, §14.4 |
 | 0x18 | PATH_ADVERT *(v3.12)* | mains unit → mains units in radio range (ESP-NOW broadcast only) | 11 + 6·CHAIN_COUNT bytes, §7.16 |
 | 0x19 | OUTAGE_REPORT *(v3.14; v3.15)* | uplink (mains unit → central, `F_ACK_REQ`) | 12 bytes, or 26 for a move to a better path, §7.17 |
+| 0x1A | LIMIT_TABLE *(v3.17)* | uplink (board → central, serial only) | paged, §15.3 |
 
 ### 7.1 EVENT — `MSG_TYPE 0x01` (uplink) — payload 17 bytes
 
@@ -449,6 +476,11 @@ The core message: something changed at a device.
 | 0x0C | **RF_INTERFERENCE** (RF path degraded/jammed) | TROUBLE | ⛑ EN 54-25: interference on the radio path must be detected and signaled |
 | 0x0D | **HEAT_RISE_ALARM** *(v3.16)* | ALARM | rate of rise: the temperature went up **8.0 °C within 60 s** (§7.1.6). `HEAT_ALARM` 0x02 is the fixed-temperature alarm (**≥ 57.0 °C**). Two codes so the feed says why it fired |
 | 0x0E | **SENSOR_WET** *(v3.16)* | TROUBLE | relative humidity **≥ 99.7 %** — the sensing element is saturated and the unit's readings are not to be trusted. Cleared by RESTORE with `FAULT_CODE 6` once below 95 % (§7.1.6) |
+| 0x0F | **TEMP_HIGH** *(v3.17)* | ALERT | the temperature is above the **user's** maximum (§15.5) — "Temperatura alta". Not a fire alarm, not latched. Cleared by an EVENT of type OK with the **same** code |
+| 0x10 | **TEMP_LOW** *(v3.17)* | ALERT | below the user's minimum — "Temperatura baixa". As above |
+| 0x11 | **HUMIDITY_HIGH** *(v3.17)* | ALERT | above the user's maximum — "Umidade alta". As above |
+| 0x12 | **HUMIDITY_LOW** *(v3.17)* | ALERT | below the user's minimum — "Umidade baixa". As above |
+| 0x13 | **SOUNDER_ON** *(v3.19)* | ALARM | this unit is a siren and was told to sound (`SOUND` `MODE` 1 or 2, any duration — never the test chirp, §14.13) — "Sirene acionada". An alarm like every other: latched (§7.1.4), re-announced (§7.2), red blink, cleared only by `RESET` — also after the sound ended by itself. **Never a FIRE cause** for the board's rules (§14.6) |
 
 #### 7.1.3 PWR_FLAGS (maps 1:1 to the device GPIOs)
 
@@ -503,6 +535,10 @@ the reading. No rate of rise is evaluated during the first 120 s after power-up.
 measures while it sleeps (the sensor samples every second and wakes it): its heat alarms are not
 tied to the 60 s wake (§12.2).
 
+*(v3.17)* The **user's** limits (minimum / maximum temperature and humidity, set on the tablet) are
+separate and are specified in §15. They raise ALERTs only, never change a number of this table, and
+can neither delay nor disable a fire alarm.
+
 ### 7.2 Critical-event delivery ⛑ NFPA 72 §23.16 / EN 54-25
 
 For EVENT frames with severity ALARM or TROUBLE:
@@ -520,7 +556,7 @@ For EVENT frames with severity ALARM or TROUBLE:
 
 The v2 behavior ("3 retries then give up") is **non-compliant and removed**.
 
-### 7.3 HEARTBEAT — `MSG_TYPE 0x02` (uplink) — payload 20 bytes (21 from a v3.6 node, 22 from v3.7, 23 from v3.11, **24 from v3.16**)
+### 7.3 HEARTBEAT — `MSG_TYPE 0x02` (uplink) — payload 20 bytes (21 from a v3.6 node, 22 from v3.7, 23 from v3.11, 24 from v3.16, **25 from v3.18**)
 
 Supervision beacon (§9.2). Never sets `F_ACK_REQ`; never inserted into the
 Events feed — it silently updates the device registry (battery, RSSI, last-seen).
@@ -552,6 +588,12 @@ HEARTBEAT is never relayed downward: uplink frames go root → central only.
 | 21 | 1 | DL_MAP *(v3.7, powered nodes only)* — the last 8 board-heartbeat **slots**, bit 0 the most recent, 1 = heard, 0 = lost; meaningless (0) while DL_HEARD is `0xFF` | **which** beats were lost: the central draws each lost one as a gap at its time |
 | 22 | 1 | BOARD_RSSI *(v3.11, powered nodes only)* — int8 dBm: how this unit hears the **board's access point**; `0x7F` = not heard in the last 200 s | what the unit's link would be **if it were the root**: the central compares it with the root's and tells the operator when another unit would be clearly better (§7.6 `ROOT_TAKE`) |
 | 23 | 1 | HUMIDITY *(v3.16, every unit that has the sensor)* — relative humidity, whole %, `0xFF` = n/a | the reading between events: the central's device screen and its temperature / humidity chart are drawn from the heartbeats |
+| 24 | 1 | OUT_STATE *(v3.18, mains units)* — bits 0–3: the unit's **active limit warnings** (bit 0 `TEMP_HIGH`, 1 `TEMP_LOW`, 2 `HUMIDITY_HIGH`, 3 `HUMIDITY_LOW`, §15.5); bits 4–6: what its **sounder is doing now** — the `SOUND` `MODE` (§7.6: `0` silent, `1` evacuate, `2` alert, `3` chirp); bit 7 `0` | a state the board and the central can read again: a lost "ended" event cannot hold an output on (§14.10 item 7), and "tocando" on the tablet is the unit's own word |
+
+**OUT_STATE (v3.18, 2026-12-01).** A unit sends one extra HEARTBEAT at once whenever bits 4–6 change
+(its sounder started, changed or stopped), so the tablet shows it within a second; a lost one is
+repaired by the next regular beat. A receiver reads the byte only when it is present: a 24-byte
+heartbeat says nothing about either half.
 
 **HUMIDITY at a fixed offset (v3.16, 2026-11-26).** Bytes 20–22 are "powered nodes only", and a
 battery unit's heartbeat ended at byte 19. So that `HUMIDITY` sits at **one** offset for every
@@ -620,7 +662,7 @@ The board still sends its own to the tablet every 60 s (serial only, never on th
 |----|------|-------|---|
 | 0 | 2 | ACKED_MSG_ID | which transmission is being confirmed |
 | 2 | 1 | STATUS: 0x00 OK, 0x01 ERROR, 0x02 UNKNOWN_DST | OK = processed; ERROR = received but rejected; UNKNOWN_DST = no such device |
-| 3 | 1 | DETAIL *(v3.2; was RESERVED, always 0 before)* | With STATUS ERROR on the v3.2 commands: `0x01` unknown MAC · `0x02` table full · `0x03` not retired · `0x04` bad ARGS · `0x05` refused (own MAC / broadcast) · `0x06` not in setup mode · *(v3.8)* `0x07` unknown label / rule id · `0x08` label in use · `0x09` no sounder on this unit · `0x00` no detail. Pre-v3.2 receivers ignore the byte. |
+| 3 | 1 | DETAIL *(v3.2; was RESERVED, always 0 before)* | With STATUS ERROR on the v3.2 commands: `0x01` unknown MAC · `0x02` table full · `0x03` not retired · `0x04` bad ARGS · `0x05` refused (own MAC / broadcast) · `0x06` not in setup mode · *(v3.8)* `0x07` unknown label / rule id · `0x08` label in use · `0x09` no sounder on this unit · *(v3.17)* `0x0A` this unit has no sensor for that limit · `0x00` no detail. Pre-v3.2 receivers ignore the byte. |
 
 *(v3.4)* **STATUS is a code in its low two bits plus flags above them:** bits 0–1 =
 `0x00 OK` / `0x01 ERROR` / `0x02 UNKNOWN_DST`; bit 2 = **`PENDING` (0x04)** "frames
@@ -656,9 +698,10 @@ Sets `F_ACK_REQ`. `DST_MAC` selects the target device (broadcast allowed).
 | 0x03 | RELAY_SET | 1 byte: 0/1 (GPIO12) | Output control. |
 | 0x04 | IDENTIFY (blink RGB) | 1 byte: seconds | Physically locate a device during commissioning. |
 | 0x05 | **RESET** | — | Operator alarm reset (§7.1.4): device leaves alarm state (if the sensed condition has cleared), stops re-announcing, and the central clears its latch **after the root ACKs**. Broadcast = system reset. ⛑ UL 864 / NFPA 72: alarms clear only by manual reset. |
-| 0x06 | **SOUND** *(v3.8, §14.5)* | `MODE u8 ‖ DURATION_S u16` | Drive the unit's sounder: `MODE` `0` off (behaves as `SILENCE` addressed to this unit) · `1` evacuate (temporal-3) · `2` alert (continuous) · `3` chirp (test). `DURATION_S` `0` = until `SILENCE` / `RESET`. Sent by the **board** as the effect of a rule (§14.6) and by the tablet for the real test (§14.7). A unit without a sounder ACKs ERROR/`DETAIL 0x09`. ⛑ pattern per NFPA 72 / ISO 8201 temporal-3, EN 54-3 — verify editions. |
+| 0x06 | **SOUND** *(v3.8, §14.5)* | `MODE u8 ‖ DURATION_S u16` | Drive the unit's sounder: `MODE` `0` off (behaves as `SILENCE` addressed to this unit) · `1` evacuate (temporal-3) · `2` alert (continuous) · `3` chirp (test). `DURATION_S` `0` = until `SILENCE` / `RESET`. Sent by the **board** as the effect of a rule (§14.6) and by the tablet for the real test (§14.7). A unit without a sounder ACKs ERROR/`DETAIL 0x09`. *(v3.18)* `DST_MAC` is the unit, never broadcast (the board refuses a broadcast with ERROR/`DETAIL 0x05`, a unit does too); a bad `MODE` or length → `0x04`; what replaces what is in §14.13. ⛑ pattern per NFPA 72 / ISO 8201 temporal-3, EN 54-3 — verify editions. |
 | 0x07 | **RESTART** *(v3.10)* | — | A plain restart of **one** unit; **nothing is erased** (the code, the name, the journal and a battery unit's outbox stay — it is not `DECOMMISSION`). `DST_MAC` is the unit, **never broadcast**: the board refuses a broadcast with ERROR/`DETAIL 0x05`, and a unit refuses one that is not addressed to its own MAC. **To the board** (`DST_MAC` = the board's MAC): the board ACKs on the serial link and restarts ≈ 300 ms later; never relayed. **To a mains unit:** the board ACKs and relays as for every command; the unit ACKs and restarts ≈ 300 ms later. **To a battery unit:** queued in its parent's mailbox (§12.5); the unit ACKs on the wake that takes it, finishes that wake's mailbox, then restarts instead of sleeping — a cold boot, so it finds its parent and sends `NAME_ANNOUNCE` again. **The ACK is sent before the restart** and proves only that the command arrived. **That the unit is back** is read from its next frame: `BOOT_CTR` (header, §3) differs from the one of its ACK (it goes up on every boot; for a battery unit every wake is a boot, so only a frame **after** its ACK counts). A mains unit in alarm **comes back in alarm** *(v3.14: its alarm is kept across a restart, §7.16)*; the central's latch stays until `RESET`. The central does not send it while a system test or a firmware update runs. |
 | 0x08 | **ROOT_TAKE** *(v3.11)* | — | The central makes **one** mains unit the root — the unit it found to hear the board clearly better than the root (`BOARD_RSSI`, §7.3), after the operator said yes. `DST_MAC` is that unit: never broadcast, never the board (ERROR/`DETAIL 0x05`). **The board** remembers the choice for 60 s, ACKs and relays as for every command. **The unit** accepts only when it is addressed to its own MAC, it is a child in the mesh (level ≥ 2) and it is not in alarm (otherwise ACK ERROR); it ACKs, then leaves its parent and may be at level 1 only, so it attaches to the board and dials it. **When it dials**, the board gives it the root whatever the signals say and tells the old root to yield (`ROOT_YIELD`): the old root closes its access point and joins the mesh as a child, and the units re-form under the new root. The unit's restriction to level 1 ends the moment it has its session with the board, or after **45 s** if it never got there — it then looks for a parent as any unit does, and the old root, never told to yield, is still the root. For the seconds the mesh takes to re-form nothing reaches the central; an alarm raised then is retried and arrives late. The central does not send it while an alarm is held, a system test or a firmware update runs. A leaf ACKs ERROR. *Not run on units yet.* |
+| 0x09 | **SET_LIMITS** *(v3.17, §15.4)* | `REV u16 ‖ FLAGS u8 ‖ T_MIN i16 ‖ T_MAX i16 ‖ H_MIN u8 ‖ H_MAX u8` (9 bytes) | Board → **one** unit (`DST_MAC` = the unit, never broadcast, `F_ACK_REQ`): the unit's **effective** limits, which it stores (NVS) and checks itself (§15.5). `FLAGS` bit 0 `TEMP_ON`, bit 1 `HUM_ON`; `0` = no limits. Sent only to units whose `CAPS` (§7.11) has the sensor. ERROR/`DETAIL 0x0A` a flag for a sensor the unit does not have; `0x04` a value out of range. Battery units: through the parent's mailbox (§12.5). |
 | 0x10 | GET_INSTALLATION *(v3.1, POC round 1 — pocs/POC-BRIEF.md §4.2)* | — | Sent by the central to the board over the serial link only (never relayed into the mesh). The board replies with INSTALLATION (§7.10). |
 | 0x11 | SET_INSTALLATION *(v3.2, Case B)* | `system_id u16 ‖ channel u8 ‖ mesh_id u8 ‖ ssid_len u8 ‖ ssid (≤ 31) ‖ psk_len u8 ‖ psk (≤ 31) ‖ safr_psk[16] ‖ name_len u8 ‖ name (≤ 32)` | Tablet writes the code into a board that has none (blueprint §3.2 B1). **Setup channel only** (§3.1: header SYSTEM_ID `0x0000`, pop-derived key, `SRC_MAC` = central, `DST_MAC` = board). The board validates (`system_id ≠ 0`, `channel ∈ {1,6,11}`, lengths), stores the code, ACKs OK and reboots ≈ 1 s later. A provisioned board answers ERROR/`DETAIL 0x06`. Never relayed. |
 | 0x12 | SET_DEVICE *(v3.2)* | `mac[6] ‖ name_len u8 ‖ name (≤ 32) ‖ zone_len u8 ‖ zone (≤ 16)` | Rename a unit (lifecycle §5 H). The board updates its device table (`ANNOTATED`; `PENDING_RENAME` if the unit is not online), ACKs at once, then relays with `DST_MAC = mac`. The unit stores its name in NVS, ACKs, and sends `NAME_ANNOUNCE`. Unknown MAC → the board creates an `expected` entry. *(v3.8)* The zone **string** slot is *reserved*: a v3.8 tablet and the board send `zone_len = 0`, the board ignores what it receives there; a unit's zone and endereçamento are set with `SET_DEVICE_IDS` (`0x26`), which never reaches the unit — so assigning a zone to 100 units sends nothing into the mesh and wakes no detector. |
@@ -667,17 +710,23 @@ Sets `F_ACK_REQ`. `DST_MAC` selects the target device (broadcast allowed).
 | 0x15 | REPLACE_DEVICE *(v3.2)* | `old_mac[6] ‖ new_mac[6]` | Board-only: copies name/zone from old to new (`ANNOTATED` + `PENDING_RENAME` on new), retires old, and — if old is `online` — originates a `DECOMMISSION` to it. ERROR/`0x01` if old unknown; `0x05` if either MAC is the board's or broadcast. |
 | 0x16 | DECOMMISSION *(v3.2)* | `mac[6]` | Remote factory reset. `DST_MAC` **must equal** `ARGS.mac` and must not be broadcast; the board refuses otherwise (`0x05`) and refuses its own MAC. The board marks the entry `retired` (`PENDING_DECOMMISSION` if not online), ACKs, relays. The node accepts only if `DST_MAC == own MAC == ARGS.mac`: it ACKs, waits ≈ 300 ms, erases `siot_inst`, and reboots into setup mode (white blink). Leafs: delivered through the parent mailbox when it exists (lifecycle §5.2). |
 | 0x17 | FORGET_DEVICE *(v3.2)* | `mac[6]` | Board-only: deletes a `retired` entry. ERROR/`0x03` if not retired, `0x01` unknown. |
-| 0x18 | GET_DEVICE_TABLE *(v3.2)* | `page u8` (`0` = all pages) ‖ `format u8` *(v3.5, optional: `1` = entries with the product fields, §7.12; absent or `0` = v3.2 entries; **v3.8: `2` = product fields + label ids + link kind**)* | Board-only: the board answers with one `DEVICE_TABLE` frame per page (§7.12). Sent by the tablet on link-up after `GET_INSTALLATION`, and on "Ressincronizar". |
+| 0x18 | GET_DEVICE_TABLE *(v3.2)* | `page u8` (`0` = all pages) ‖ `format u8` *(v3.5, optional: `1` = entries with the product fields, §7.12; absent or `0` = v3.2 entries; **v3.8: `2` = product fields + label ids + link kind**; **v3.17: `3` = format 2 + `CAPS`**)* | Board-only: the board answers with one `DEVICE_TABLE` frame per page (§7.12). Sent by the tablet on link-up after `GET_INSTALLATION`, and on "Ressincronizar". |
 | 0x19 | GET_CODE *(v3.2)* | — | **Setup channel only**, accepted by a **provisioned** board: the tablet proves the board's `pop` (the operator typed or scanned the board sticker; the key is derived from it) and the board answers `CODE` (§7.13). This is how a tablet — camera or not — gets the code after the board was provisioned from a phone, and the only way the code ever leaves the board over USB (blueprint rule 5, lifecycle §4.1). |
 | 0x26 | SET_DEVICE_IDS *(v3.8, §14.1)* | `mac[6] ‖ zone_id u16 ‖ address_id u16` | Board-only (serial, never relayed): the unit's zone and endereçamento, `0` = none. The board stores them in its device table (an unknown MAC → a new `expected` entry) and ACKs; the tablet applies them on the ACK. An id that is not in the board's label table → ERROR/`DETAIL 0x07`; the board's own MAC or broadcast → `0x05`. |
 | 0x1F | **ROOT_YIELD** *(v3.9)* | `root_mac[6]` (the unit that keeps the root; zeros = not known) | **One root** (blueprint §4). Board → a unit that is attached to the board's access point and is **not** the root, sent on **that unit's own session** to the board (never down the root's session, never relayed into the mesh, never to the tablet), then the session is closed. `DST_MAC` = broadcast, no `F_ACK_REQ`: the unit that receives it at level 1 is the unit it is for; at any other level it is ignored. The unit **closes its own access point** (its children are dropped and it stops advertising itself, so the units under it look for the real mesh instead of staying under a unit with no path — without this a whole branch stayed dead, building 2026-11-05), leaves the board and bars itself from level 1; both are undone as soon as it has a parent in the mesh, or after 90 s when it finds none — the root may be gone by then, and the board says so again if it is not. **When the board sends it:** a second unit dials while the root's session is alive (proven: a frame from the root in the last 2 s, or the session still open 6 s later — TCP keepalive drops a dead root in ≈ 5 s, and the unit that waited is then the new root, so failover is not delayed). **A root that works is left alone:** the root stays unless its own link is weak (the board's access point hears it below **−85 dBm**, the weak-link level of §9.4) **and** the board hears the newcomer **≥ 10 dB** better; then the newcomer becomes the root and the old root is sent `ROOT_YIELD`. **A unit that does not know the command** (node firmware ≤ 0.5.2) dials again 2 s later: the board takes a unit that comes back within 30 s of a `ROOT_YIELD` for one of those and, for 60 s, lets the newest dial be the root as before 3.9 — so such a unit stays reachable for its update. |
 | 0x1E | SET_LINKS *(v3.8, §14.5)* | `REV u16 ‖ FLAGS u8 ‖ COUNT u8 ‖ MAC[6] × COUNT` (≤ 32) | Board → one unit (`DST_MAC` = the unit, `F_ACK_REQ`): the unit's **own cause list** — the units whose authenticated ALARM it acts on at once, without waiting for the board. `FLAGS` bit 0 **ANY** = act on every alarm (the floor, §14.6). Replaces the stored list entirely (NVS); the unit ACKs. Leafs: never (they have no effects). |
 | 0x20 | SET_LABEL *(v3.8, §14.2)* | `KIND u8 ‖ ID u16 ‖ NAME_LEN u8 ‖ NAME (≤ 32)` | Board-only (serial, never relayed): create or rename a label. `KIND` `1` zone · `2` endereçamento. The **tablet chooses the id** (next free in its copy; `0` refused, `DETAIL 0x04`). Existing id = rename. Table full → `DETAIL 0x02`. The board answers with the changed `LABEL_TABLE` page. |
-| 0x21 | DEL_LABEL *(v3.8)* | `KIND u8 ‖ ID u16` | Board-only: delete a label. Refused with `DETAIL 0x08` **while any device-table entry or any rule references it**; `0x07` unknown id. |
+| 0x21 | DEL_LABEL *(v3.8)* | `KIND u8 ‖ ID u16` | Board-only: delete a label. Refused with `DETAIL 0x08` **while any device-table entry or any rule references it** (a zone: also while it has a limit entry **with a pair on**, §15.3 — *(v3.19)* an entry with `FLAGS = 0` limits nothing, does not count, and is deleted with the zone); `0x07` unknown id. *(v3.19, 2026-12-02)* A **`retired`** entry does not count: a removed unit never holds a label in place, and when the label is deleted the retired entries that carried it carry none (`0`). One code for three reasons: the tablet, which holds the same tables, says which (limits, a rule, a unit — or a unit it does not list: "Sincronizar com a placa"). |
 | 0x22 | GET_LABELS *(v3.8)* | `KIND u8` (`0` = both) ‖ `PAGE u8` (`0` = all) | Board-only: the board answers with `LABEL_TABLE` pages (§14.2). Sent by the tablet on link-up after `GET_DEVICE_TABLE`. |
-| 0x23 | SET_RULE *(v3.8, §14.4)* | one `RULE` record (30 bytes, §14.3) | Board-only: create (new `RULE_ID`, chosen by the tablet, `0` refused) or replace a rule. Unknown label in a selector → `DETAIL 0x07`; unknown unit MAC → the board creates an `expected` entry as `SET_DEVICE` does; table full → `0x02`; bad selector → `0x04`. The board answers with the changed `RULE_TABLE` page and re-sends `SET_LINKS` to every unit whose cause list changed. |
-| 0x24 | DEL_RULE *(v3.8)* | `RULE_ID u16` | Board-only: delete a rule; `0x07` unknown. Same `RULE_TABLE` / `SET_LINKS` follow-up. |
+| 0x23 | SET_RULE *(v3.8; record of v3.18, §14.3)* | one `RULE` record (68 bytes, §14.3) | Board-only: create (new `RULE_ID`, chosen by the tablet, `0` refused) or replace a rule. Unknown zone or action id → `DETAIL 0x07`; table full → `0x02`; anything §14.3 does not allow → `0x04`. A unit MAC the board does not know is stored as sent (§14.6: kept and reported). The board answers with **every** `RULE_TABLE` page and drops the holders of the rule it replaced (§14.10). |
+| 0x24 | DEL_RULE *(v3.8)* | `RULE_ID u16` | Board-only: delete a rule; `0x07` unknown. Same `RULE_TABLE` follow-up; its holders are dropped (§14.10). |
 | 0x25 | GET_RULES *(v3.8)* | `PAGE u8` (`0` = all) | Board-only: the board answers with `RULE_TABLE` pages (§14.4). Sent on link-up after `GET_LABELS`. |
+| 0x27 | SET_LIMIT *(v3.17, §15.3)* | one `LIMIT` record (14 bytes, §15.2) | Board-only (serial, never relayed): create or replace the limits of one zone or one unit. Answered with every `LIMIT_TABLE` page; then the board sends `SET_LIMITS` to every unit whose effective limits changed. Unknown zone → `DETAIL 0x07`; unknown unit MAC → a new `expected` entry (as `SET_DEVICE`); bad `SCOPE` or a value out of range → `0x04`; the board's MAC or broadcast → `0x05`; table full → `0x02`. |
+| 0x28 | DEL_LIMIT *(v3.17)* | `SCOPE u8 ‖ REF[6]` | Board-only: delete the limits of one zone or one unit (a unit then follows its zone again). `0x07` no such entry. Same follow-up as `SET_LIMIT`. |
+| 0x29 | GET_LIMITS *(v3.17)* | `PAGE u8` (`0` = all) | Board-only: the board answers with `LIMIT_TABLE` pages (§15.3). Sent by the tablet on link-up after `GET_LABELS`. |
+| 0x2A | SET_ACTION *(v3.18, §14.11)* | one `ACTION` record (`ID u16 ‖ KIND u8 ‖ MODE u8 ‖ DURATION_S u16 ‖ NAME_LEN u8 ‖ NAME ≤ 32`) | Board-only (serial, never relayed): create or replace a user action. `ID` < 16 (the built-in actions) → `DETAIL 0x05`; a bad `KIND` / `MODE` / name → `0x04`; table full → `0x02`. Answered with every `ACTION_TABLE` page. |
+| 0x2B | DEL_ACTION *(v3.18)* | `ID u16` | Board-only: delete a user action. `0x07` unknown; `0x08` while a rule names it; `0x05` a built-in. Same follow-up. |
+| 0x2C | GET_ACTIONS *(v3.18)* | `PAGE u8` (`0` = all) | Board-only: the board answers with `ACTION_TABLE` pages (§14.11). Sent by the tablet on link-up after `GET_LIMITS`, then `GET_RULES`. |
 
 ### 7.7 TIME_SYNC — `MSG_TYPE 0x06` (downlink, central → root) — payload 5 bytes
 
@@ -788,10 +837,38 @@ ACK passing for anybody (the tablet is off) it does nothing.
 | 5+n1+n2 | 1 | HW_REV *(v3.5)*: PCB revision, `0` = not stated. |
 | 6+n1+n2 | 1 | FW_LEN *(v3.5)* (n3, ≤ 24) |
 | 7+n1+n2 | n3 | FW *(v3.5)*: the firmware version the unit **runs**, ASCII (`firmware/VERSION`, e.g. `0.1.0-dev`). |
+| 7+n1+n2+n3 | 2 | CAPS *(v3.17, optional, only after FW)*: what the unit **can do**, bits below. Absent = not stated. |
 
-Worst case 1 + 32 + 1 + 16 + 1 + 4 + 24 = 79 bytes. Receivers MUST accept the
+Worst case 1 + 32 + 1 + 16 + 1 + 4 + 24 + 2 = 81 bytes. Receivers MUST accept the
 frame without the v3.5 fields, and MUST ignore them (keeping name, zone and
-role) when they are truncated or `FW_LEN` > 24.
+role) when they are truncated or `FW_LEN` > 24. *(v3.17)* Receivers MUST accept the
+frame without `CAPS` and read it only when both bytes are present.
+
+**CAPS** *(v3.17)* — 16 bits: what the unit **can do with the image it runs**.
+Each bit is added by the firmware feature that provides it — `TEMPERATURE` and
+`HUMIDITY` by the sensing feature once its sensor is found at boot (the real
+HDC2080 or the mock backend, `CONFIG_SIOT_SENSOR_MOCK`, so the bench devkits can
+exercise §15); a sensor that stops answering later stays in `CAPS` and is a
+`SENSOR_FAULT`. The product's entry in `tools/pinmap/pinmap.yaml` says what it is
+built with (phase 4 brief §9.9); a bit appears only when the image also runs it —
+the battery image has no sensing yet, so a battery unit sends no sensor bit and
+receives no limits. A unit that adds a bit after it announced announces again.
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | SMOKE | smoke sensor |
+| 1 | TEMPERATURE | temperature sensor — the unit can take `TEMP` limits (§15) |
+| 2 | HUMIDITY | humidity sensor — the unit can take `HUM` limits (§15) |
+| 3 | SOUNDER | it has a sounder (`SOUND`, §14.5) |
+| 4 | RELAY | relay output *(reserved for the I/O module)* |
+| 5 | INPUT | wired input *(reserved for the I/O module)* |
+| 6–15 | — | reserved, `0` |
+
+The board keeps each unit's `CAPS` in its device table, written only when it
+changes, and decides from it which units get `SET_LIMITS` (§15.4) and which
+units have a sounder (§14.6). A unit that sends no `CAPS` is treated as having
+none of them, except that the sounder test of §14.6 then falls back to the
+product list.
 
 **PRODUCT** *(v3.5)* — 16 bits, `family ‖ product`. The **family** is the
 firmware image the unit runs, i.e. which file an update sends it: `0x01` board,
@@ -849,7 +926,7 @@ the legacy view for pre-v3.2 tablets.
 | 0 | 1 | PAGE (1-based) |
 | 1 | 1 | PAGE_COUNT |
 | 2 | 2 | TOTAL entries in the table |
-| 4 | 1 | COUNT: bits 0–5 = m, entries in this page; **bit 7 *(v3.5)*** = every entry of this page carries the product fields; **bit 6 *(v3.8)*** = every entry also carries the v3.8 fields (`format = 2`; implies bit 7) |
+| 4 | 1 | COUNT: bits 0–5 = m, entries in this page *(v3.17: bits 0–4 when bit 5 is set — a page never holds more than 31 entries)*; **bit 7 *(v3.5)*** = every entry of this page carries the product fields; **bit 6 *(v3.8)*** = every entry also carries the v3.8 fields (`format = 2`; implies bit 7); **bit 5 *(v3.17)*** = every entry also carries `CAPS` (`format = 3`; implies bits 6 and 7) — set only for a tablet that asked `format = 3`, so an older tablet never sees it |
 | 5 | ... | ENTRY[m] |
 
 Each `ENTRY[i]`:
@@ -859,7 +936,7 @@ Each `ENTRY[i]`:
 | 6 | MAC |
 | 1 | ROLE (`SAFR_ROLE_*`, `0xFF` unknown) |
 | 1 | STATE: `0` expected · `1` online · `2` missing · `3` retired |
-| 1 | FLAGS: `0x01` SEEN_EVER · `0x02` ANNOTATED · `0x04` PENDING_RENAME · `0x08` HEARD_WHILE_RETIRED · `0x10` PENDING_DECOMMISSION |
+| 1 | FLAGS: `0x01` SEEN_EVER · `0x02` ANNOTATED · `0x04` PENDING_RENAME · `0x08` HEARD_WHILE_RETIRED · `0x10` PENDING_DECOMMISSION · *(v3.17)* `0x20` PENDING_LIMITS — the unit has not yet acknowledged its current limits (§15.4) |
 | 2 | LAST_SEEN_AGE_S (`0xFFFF` = never) |
 | 1 | NAME_LEN (≤ 32) |
 | NAME_LEN | NAME |
@@ -872,6 +949,7 @@ Each `ENTRY[i]`:
 | 2 | ZONE_ID *(v3.8, only when COUNT bit 6 is set)*: §14.1, `0` = none |
 | 2 | ADDRESS_ID *(v3.8)*: `0` = none |
 | 1 | LINK *(v3.8)*: `0` mesh / ESP-NOW · `1` island (reached through the tablet's tunnel, brief §2.4) — the board never looks for an island unit down the mesh |
+| 2 | CAPS *(v3.17, only when COUNT bit 5 is set)*: §7.11, `0x0000` = the unit has not stated it |
 
 *(v3.8)* `ZONE_LEN` / `ZONE` in the entry are *reserved*: a v3.8 board sends `ZONE_LEN = 0`.
 A tablet reads the ids with `format = 2`; a board that does not know v3.8 answers with bit 6
@@ -1505,7 +1583,7 @@ a HEARTBEAT ACK only.
 
 - **What is queued:** any downlink frame whose `DST_MAC` is a leaf the parent
   has heard within `3 × HB_INTERVAL` (180 s): `COMMAND` (`SET_DEVICE`,
-  `DECOMMISSION`, `RESET`, `SILENCE`, `IDENTIFY`, `TEST`, `RELAY_SET`, `RESTART` *(v3.10)*), the
+  `DECOMMISSION`, `RESET`, `SILENCE`, `IDENTIFY`, `TEST`, `RELAY_SET`, `RESTART` *(v3.10)*, `SET_LIMITS` *(v3.17)*), the
   central's `ACK` for a leaf frame still awaiting it. `TIME_SYNC` is never
   queued (§12.4), nor is `OTA_OFFER` — it rides the HEARTBEAT ACK (§13.5). Broadcast downlink is delivered to every
   leaf the parent knows.
@@ -2103,7 +2181,7 @@ mean something else here. A board that cannot take an update at all answers
 
 ---
 
-## 14. Labels and cause-and-effect *(v3.8, 2026-10-28 — specified, not implemented)*
+## 14. Labels and cause-and-effect *(v3.8, 2026-10-28; rules, actions and the sounder as of v3.18, 2026-12-01)*
 
 Plan and decisions: `docs/phases-development/phase4-cause-and-effect-brief.md` §2.2 / §2.3.
 Reference rows 5.10 / 5.11. Everything in this section is **board ↔ tablet on the serial link**
@@ -2119,15 +2197,20 @@ except `SOUND` and `SET_LINKS`, which the board sends into the mesh.
 - **The board's device-table record carries a version byte** (`siot_devtab`, record v3 since v3.8):
   a record of another version is dropped on load, never migrated; the table rebuilds from traffic and
   from the tablet's "Reenviar nomes à placa" (brief phase 4 §2.2 item 6).
-- A **rule** is one **cause** and one **effect** (§14.3). The board evaluates rules on every
-  authenticated ALARM (§14.6). Rules live on the board — the control unit must behave with the tablet
+- A **rule** is one **cause**, up to four **outputs**, one **action**, how long it lasts and up to
+  two **conditions** (§14.3). The board evaluates rules on every authenticated fire ALARM and limit
+  warning (§14.6). Rules live on the board — the control unit must behave with the tablet
   unplugged ⛑ UL 864 / EN 54-2 — and are edited from the tablet (Nível 4) or by a remote Administrador
   through the tablet (`docs/cloud/central-mirror.md` §4.8).
-- **The floor** (decided 2026-10-28, brief §6 D1): with **no rule at all**, or with **the board
-  unreachable** (§9.3: no board HEARTBEAT for 3 intervals), **every unit with a sounder sounds on every
-  authenticated ALARM it overhears**. Rules refine the floor; nothing can remove it.
-- Caps (v1): 64 zones, 64 endereçamentos, 64 rules, 32 MACs per `SET_LINKS`. The board stores the
-  three tables in NVS beside the device table; each table carries a **revision** `REV u16` that
+- **The floor** (decided 2026-10-28, brief §6 D1; **confirmed 2026-11-30, brief §9.11**): with **no
+  rule at all**, or with **the board unreachable** (§9.3: no board HEARTBEAT for 3 intervals, or the
+  root's `HELD` flag, §7.16 — whichever comes first), **every unit with a sounder sounds on every
+  authenticated fire ALARM that reaches it** — zones, rules and cause lists narrow nothing while the
+  board is unreachable. The ALARM reaches every mains unit through the root's reflector (§14.9). Rules
+  refine the floor only while the board is reachable; nothing can remove it.
+- Caps (v1): 64 zones, 64 endereçamentos, **32 rules, 16 user actions** *(v3.18 — the board's NVS
+  is 24 KB, brief R9)*, 32 MACs per `SET_LINKS`. The board stores the tables in NVS beside the device
+  table; each table carries a **revision** `REV u16` that
   increments on every change, so a tablet or phone can tell a stale copy.
 
 ### 14.2 LABEL_TABLE — `MSG_TYPE 0x16` (uplink, board → central, serial only) — ≤ 202 bytes, paged
@@ -2148,33 +2231,59 @@ once after the `DEVICE_TABLE` pages of a `format = 2` request.
 An empty table is one page, `TOTAL = 0`, `COUNT = 0` — silence means a board that does not know
 this section.
 
-### 14.3 Selector and RULE record
+### 14.3 Selector and RULE record *(v3.18 — replaces the 30-byte record of v3.8, which was never implemented)*
 
-**SELECTOR** (13 bytes) — a cause or an effect:
+**SELECTOR** (7 bytes) — where the cause is, or one output:
 
 | Off | Size | Field |
 |----|------|-------|
-| 0 | 6 | CENTRAL: `00:00:00:00:00:00` = this central; otherwise the **board MAC** of another central (multi-central, brief §2.5 — a v1 board refuses a non-zero value with `DETAIL 0x04`) |
-| 6 | 1 | KIND: `0` all · `1` one unit · `2` one zone |
-| 7 | 6 | REF: KIND 1 → the unit's MAC; KIND 2 → `ZONE_ID u16` then 4 zero bytes; KIND 0 → zeros |
+| 0 | 1 | KIND: `0` everywhere / every output · `1` one unit · `2` one zone |
+| 1 | 6 | REF: KIND 1 → the unit's MAC; KIND 2 → `ZONE_ID u16` (≠ 0) then 4 zero bytes; KIND 0 → zeros |
 
-**RULE** (30 bytes):
+**CONDITION** (10 bytes) — `SE`:
+
+| Off | Size | Field |
+|----|------|-------|
+| 0 | 1 | TYPE: `1` TIME · `2` READING |
+| 1 | 9 | by TYPE, below |
+
+- **TIME:** `FROM_MIN u16 ‖ TO_MIN u16 ‖ DAYS u8 ‖` 4 zero bytes. Minutes of the **local** day,
+  0–1439; `FROM > TO` crosses midnight; `FROM = TO` refused. `DAYS`: bit 0 Monday … bit 6 Sunday, of
+  the day the event happens; bit 7 `0`; `0` refused. The window holds from `FROM` up to, not
+  including, `TO`.
+- **READING:** `MAC[6] ‖ SENSOR_OP u8 ‖ VALUE i16`. `SENSOR_OP` bits 0–3 = the sensor (`1`
+  temperature, `2` humidity), bits 4–7 = the comparison (`1` above, `2` below). `VALUE` in °C × 10 or
+  whole %; "above" and "below" are strict (a reading equal to `VALUE` is neither).
+
+**RULE** (68 bytes):
 
 | Off | Size | Field |
 |----|------|-------|
 | 0 | 2 | RULE_ID (≠ 0, chosen by the tablet) |
-| 2 | 1 | FLAGS: bit 0 ENABLED |
-| 3 | 1 | ACTION: `1` SOUND (v1). Reserved: `2` RELAY, `3` NOTIFY, `4` FORWARD to another central |
-| 4 | 13 | CAUSE selector — an ALARM from … |
-| 17 | 13 | EFFECT selector — … acts on … |
+| 2 | 1 | FLAGS: bit 0 ENABLED; bits 1–7 `0` |
+| 3 | 1 | CAUSE_EVENT: `1` FIRE (any EVENT of type ALARM, §7.1.1) · `2` LIMIT (a limit warning, §15.5). `3` BUTTON (emergency button) is reserved and refused until the station exists |
+| 4 | 1 | CAUSE_MASK: for LIMIT, which warnings — the bits of `OUT_STATE` 0–3 (§7.3), `0x0F` = any, `0` refused; for FIRE `0` |
+| 5 | 7 | CAUSE selector: where the event comes from |
+| 12 | 2 | ACTION_ID (§14.11) |
+| 14 | 1 | DURATION: `0` AS_ACTION (the action's own time; "até o rearme" for the built-in actions) · `1` TIMED · `2` WHILE (§14.10) |
+| 15 | 2 | SECONDS: TIMED 1–3600; otherwise `0` |
+| 17 | 1 | EFFECT_COUNT: 1–4 |
+| 18 | 28 | EFFECT[4]: selectors — the outputs that act; unused slots all zero |
+| 46 | 1 | COND_COUNT: 0–2. All must hold (`E`); an "or" is two rules |
+| 47 | 20 | COND[2]; unused slots all zero |
+| 67 | 1 | `0` |
 
-"This detector sounds these three sirens" is three rules with the same cause, or one rule whose
-effect is the sirens' zone. The tablet's matrix and map group them; the wire does not.
+The board refuses (`DETAIL 0x04`) a record that breaks any line above, and also:
+
+- a FIRE rule with `DURATION = WHILE`, with a condition, or with a `CAUSE_MASK` — nothing can delay,
+  narrow by time or end a fire evacuation by itself;
+- action `1` (evacuation) on a rule that is not FIRE — the temporal-3 pattern is reserved to fire.
+
+Unknown zone id in a selector, or unknown `ACTION_ID` → `DETAIL 0x07`.
 
 ### 14.4 RULE_TABLE — `MSG_TYPE 0x17` (uplink, board → central, serial only) — ≤ 202 bytes, paged
 
-Sent in reply to `GET_RULES`, after every `SET_RULE` / `DEL_RULE`, and once after the
-`LABEL_TABLE` pages of a `format = 2` request.
+Sent in reply to `GET_RULES` and, all pages, after every `SET_RULE` / `DEL_RULE`.
 
 | Off | Size | Field |
 |----|------|-------|
@@ -2182,50 +2291,81 @@ Sent in reply to `GET_RULES`, after every `SET_RULE` / `DEL_RULE`, and once afte
 | 1 | 1 | PAGE_COUNT |
 | 2 | 2 | TOTAL rules |
 | 4 | 2 | REV: revision of the rule table |
-| 6 | 1 | COUNT (m, ≤ 6) |
-| 7 | 30·m | RULE[m] (§14.3) |
+| 6 | 1 | COUNT (m, ≤ 2) |
+| 7 | 68·m | RULE[m] (§14.3), ascending `RULE_ID` |
 
-What the tablet and every phone show is **this table as the board sent it**, never a rule as
-submitted: a `SET_RULE` is confirmed by the page that comes back, and the ✓ on the matrix waits for it.
+An empty table is one page, `TOTAL = 0`, `COUNT = 0`. What the tablet and every phone show is **this
+table as the board sent it**, never a rule as submitted: a `SET_RULE` is confirmed by the pages that
+come back.
 
 ### 14.5 Effects on the unit: `SOUND` and `SET_LINKS`
 
+- *(v3.18)* **`SET_LINKS` and the reflector are not implemented yet**: every effect below reaches a
+  unit as the board's `SOUND`. The `SET_LINKS` text stays as the design of the next revision.
 - **`SOUND`** (`COMMAND 0x06`, §7.6) is the only effect of v1. The unit starts the pattern, ACKs, and
   keeps sounding until `DURATION_S` elapses, or `SILENCE` / `RESET` / `SOUND 0` arrives. A unit sounding
   because of the floor or of its own cause list is also stopped by `SILENCE`. `SILENCE` never clears the
   latch (§7.1.4); a silenced unit sounds again on a **new** alarm (new `DEV_SEQ`).
 - **`SET_LINKS`** (`COMMAND 0x1E`) gives each effect unit its **own cause list**, expanded by the board
   to MACs (a zone cause becomes its units' MACs; a KIND 0 cause becomes `FLAGS.ANY`). The unit acts
-  on an authenticated ALARM from a listed MAC **the moment it overhears it**, without waiting for the
-  board's `SOUND` — the fast and redundant path. The board re-sends it to every affected unit after any
+  on an authenticated ALARM from a listed MAC **the moment it reaches it** (§14.9), without waiting for
+  the board's `SOUND` — the fast and redundant path **while the board is reachable**. *(v3.17)* With the
+  board unreachable the list is not consulted: the floor applies (§14.1). The board re-sends it to every affected unit after any
   change of a rule, a zone membership, or a unit's retirement; with **no rules at all** it sends
   `FLAGS.ANY` to every sounder. More than 32 MACs → the board sends `ANY` instead (fail-safe side).
   The list is stored in the unit's NVS and survives reboots; a unit that never received one behaves as
   `ANY` (the floor).
 
-### 14.6 Evaluation on the board
+### 14.6 Evaluation on the board *(v3.18)*
 
-On every authenticated ALARM EVENT (§7.1, severity 3) from unit U — zone Z, central = this — the
-board, **after** latching and journaling (§7.1.4, §8) and before anything else:
+The board looks at every authenticated EVENT from a unit U (zone Z), **after** latching and
+journaling (§7.1.4, §8), once per `(SRC_MAC, DEV_SEQ)` — a re-announcement (§7.2) never fires a rule
+again:
 
-1. Dedupes by `(SRC_MAC, DEV_SEQ)`: a re-announcement (§7.2) never fires the rules again.
-2. Collects every ENABLED rule whose cause matches: KIND 0; KIND 1 with `REF = U`; KIND 2 with
-   `REF = Z` (a unit with `ZONE_ID = 0` matches no zone rule).
-3. Resolves the effects to units: KIND 1 → that unit; KIND 2 → every unit of the zone; KIND 0 →
-   every unit. Keeps only units whose **PRODUCT has a sounder** (catalogue §2.1: `0x0201`, and the
-   bench devkit `0x02FF`), not retired.
-4. Sends `SOUND {1, 0}` to each, `F_ACK_REQ`, with the downlink retry of §9.1, **ALARM priority in
-   the TX queue** (§0). The tablet draws each as a command (✓ board, ✓✓ unit) so a siren that did not
-   answer is visible.
-5. **No rule matched and the rule table is not empty** → nothing is sent by the board; the units'
-   cause lists and the floor decide. **Rule table empty** → the floor (every sounder already holds
-   `ANY`).
-6. Island units (`LINK = 1`, §7.12) are reached through the tablet's tunnel like any other command
-   (brief §2.4 / R3); the board never expects a mesh path to them.
+| EVENT | Is |
+|---|---|
+| type ALARM (any code but `0x13` `SOUNDER_ON`) | a **FIRE** start |
+| type ALARM, code `0x13` *(v3.19)* | nothing: a siren saying it sounds is an effect, never a cause — no rule, not the floor |
+| type ALERT, code `0x0F`–`0x12` | a **LIMIT** start (its `OUT_STATE` bit) |
+| type OK, code `0x0F`–`0x12` | the **end** of that LIMIT cause from U (§14.10) |
 
-A rule whose cause or effect names a unit that is `retired` / forgotten or a label that no longer
-exists is **kept and reported** (`RULE_TABLE` unchanged; the tablet shows it as a fault, reference row
-5.11) — never dropped by the board.
+On a start:
+
+1. **Match.** Every ENABLED rule with that `CAUSE_EVENT` (and, for LIMIT, the bit in its
+   `CAUSE_MASK`) whose cause selector holds: KIND 0; KIND 1 with `REF = U`; KIND 2 with `REF = Z`
+   (a unit with no zone matches no zone rule).
+2. **Conditions** (§14.3), all of them, now:
+   - TIME — the board's local time is its clock plus the `TZ_OFFSET_QH` of the last `TIME_SYNC`
+     (§7.7). No `TIME_SYNC` since the board started → the condition is **false**.
+   - READING — the value of that unit's last HEARTBEAT (`TEMP`, `HUMIDITY`, §7.3). None in the last
+     120 s, or the value is n/a → **false**.
+   A rule that matched but whose conditions failed is reported (`RULE_EVENT` `WHAT 3`), not fired.
+3. **Outputs.** Each EFFECT selector resolves to units (KIND 1 that unit; KIND 2 the zone's units;
+   KIND 0 all), kept only when the unit **has a sounder** (`CAPS` bit 3, §7.11; a unit that states no
+   `CAPS`: PRODUCT `0x0201` or the bench devkit `0x02FF`), is not retired and, for `WHILE`, is
+   mains-powered. The union over the rule's selectors, each unit once.
+4. **Send** `SOUND {MODE, T}` to each (`DST_MAC` = the unit, `F_ACK_REQ`; sent again every 2 s, up
+   to 3 times, until the unit's ACK), FIRE first in the TX queue. `MODE` is the action's (§14.11);
+   `T` by `DURATION`: AS_ACTION → the action's `DURATION_S`; TIMED → `SECONDS`; WHILE → the lease of
+   §14.10. Two rules reaching the same unit on the same event: FIRE's evacuation wins, otherwise the
+   lower `RULE_ID`.
+5. **Report** one `RULE_EVENT` per rule that fired (§14.12).
+6. **The floor on the board.** A FIRE start with **no ENABLED FIRE rule in the table** → the board
+   sends `SOUND {1, 0}` to every sounder (reported with `RULE_ID 0`). With at least one ENABLED FIRE
+   rule the rules alone decide: an alarm that matches none of them sounds nothing, and the tablet's
+   Matriz says so ("sirene sem regra"). *(Until the reflector of §14.9 exists this is the whole
+   floor: it needs the board.)*
+7. Island units (`LINK = 1`, §7.12) are reached through the tablet's tunnel like any other command.
+
+**`SILENCE` and `RESET` passing through the board** (from the tablet, to one unit or broadcast) end
+what the board holds for the units they address: every holder and lease of §14.10 is dropped, and
+the board sends nothing more for them until a **new** start. They are relayed as always; the units
+stop by themselves (§14.13). *(v3.19)* After a `RESET` — never a `SILENCE` — a cause that is still
+there is such a new start for the rearmed units (§14.10 item 10).
+
+A rule whose cause or output names a unit that is `retired` / forgotten, or a zone or action that no
+longer exists, is **kept and reported** (`RULE_TABLE` unchanged; the tablet shows it as a fault,
+reference row 5.11) — never dropped by the board, and never fired for the missing part.
 
 ### 14.7 Dry run and real test (tablet)
 
@@ -2242,8 +2382,297 @@ ADDRESS, ≤ 16 bytes); the phone's `/enroll` list carries the same string per u
 name into a label id — creating the endereçamento when it is new — and sets it on the unit only while
 the unit has none, then pushes its `DEVICE_TABLE` so the tablet shows it at once. Zona is set on the
 tablet. Everything can be changed later; nothing in this section is required for a unit to count as
-installed (brief §6 D3). Zone is set on the tablet. Everything can be changed later; nothing in this section is
-required for a unit to count as installed (brief §6 D3).
+installed (brief §6 D3).
+
+### 14.9 The root's alarm reflector *(v3.17, 2026-11-30 — specified, not implemented)*
+
+An ALARM travels **up** the tree (unicast) to the root and on to the board; until v3.17 nothing made a
+mains unit on another branch receive it, so with the board gone most sounders would never hear most
+alarms (brief §7 R6, §9.11).
+
+1. **The root re-broadcasts every authenticated ALARM EVENT (severity 3) it receives or raises down the
+   whole tree**, with the downlink flood the board's frames already use (each unit dedupes and passes
+   it on to its own children, §9.1): the frame unchanged, `DST_MAC` = broadcast. **Always** — with the
+   board reachable as well — so the path an outage needs is exercised every day.
+2. A unit that receives a reflected ALARM **never sends it up again**, and acts on it once per
+   `(SRC_MAC, DEV_SEQ)`: by its cause list (§14.5) while the board is reachable, by the floor (§14.1)
+   while it is not. A unit without a sounder only passes it on.
+3. A battery unit's ALARM enters the tree at its parent like any uplink frame and is reflected the
+   same way; a battery unit never receives reflected frames (it has no children and sleeps).
+4. Bench proof before anything is built on it (brief §9.5 slice 2): the board unplugged, a detector on
+   another branch alarms, every sounder reacts; the time from the farthest unit recorded (brief R7).
+
+### 14.10 How long an effect lasts — `ENQUANTO` *(decided 2026-12-01; bytes in §14.3, v3.18)*
+
+Brief §9.12. Every rule states how long its effect lasts (`DURATION`, `SECONDS`, §14.3).
+
+| DURATION | Screen | The effect ends |
+|----|----|----|
+| `0` AS_ACTION | "até o rearme", or the action's own time when it has one ("2 min") | on `SILENCE` / `RESET`, or after the action's `DURATION_S` (§14.11) — the default |
+| `1` TIMED | "por N segundos" | after `SECONDS u16`, whatever the action says |
+| `2` WHILE | "enquanto durar" | when the cause ends, whatever the action says |
+
+**Numbers (v3.18, bench starting point):** `LEASE_S` = 120; the board renews every 60 s; a holder
+whose cause unit shows the bit clear in two consecutive HEARTBEATs, or a new `BOOT_CTR`, is ended.
+A holder whose cause unit goes OFFLINE (§9.2) is **ended** — open item 7 below is settled on the
+safe side for sounders; an output that must stay on is a per-product rule (I/O devices).
+
+Rules for `WHILE`:
+
+1. **Start** = the cause's event (the cause-event field: a user limit §15.5, a TROUBLE, later an
+   input). **End** = the EVENT of type OK with the **same code from the same unit** (§7.1.2, §15.5).
+2. **A fire ALARM never uses it.** An alarm is latched until `RESET` (§7.1.4), so for an ALARM cause
+   `WHILE` would equal `UNTIL_RESET`; the board refuses such a rule (`DETAIL 0x04`) and the tablet's
+   editor does not offer it.
+3. **Only the board runs it.** Like a conditioned rule (brief §9.10), a `WHILE` rule is left out of
+   the units' cause lists (`SET_LINKS`, §14.5): a unit cannot know when another unit's cause ended.
+4. **Holders.** The board keeps, per effect unit, the set of `(RULE_ID, cause MAC)` holding it. The
+   effect is stopped only when the set becomes empty: two zones holding one output release it at the
+   last end. Disabling or deleting a rule, or retiring its cause unit, removes its holders. A
+   holder whose rule's `CAUSE_MASK` took more than one warning of the same unit ends when the last
+   of them has ended. While more than one rule holds a unit its lease carries the `MODE` of the
+   lowest `RULE_ID`.
+5. **A stop never ends an evacuation.** The board sends no stop and no lease to a unit that it is
+   driving with `SOUND {…, 0}` (the floor, or a rule that lasts until the rearme) — until a
+   `SILENCE` / `RESET` for that unit passes through it. The unit refuses the downgrade as well
+   (§14.13). *(As built, v3.18:)* to such a unit the board sends nothing with a duration either (a
+   timed sound would end what must last until the rearme), and to one evacuating only another
+   evacuation. The board stops taking a unit as driven when the unit refuses the `SOUND`
+   (ACK ERROR) or its `OUT_STATE` says "silent" in two consecutive HEARTBEATs after its ACK; a unit
+   it drives that restarts (new `BOOT_CTR`) is sent the same `SOUND {…, 0}` again; and a unit whose
+   `OUT_STATE` says "evacuate" while the board has no record of it (the board restarted during an
+   alarm) is taken as driven, until it says "silent" twice.
+6. **The effect is a lease, never an open-ended "on".** The board sends the effect with a duration
+   (`SOUND {mode, LEASE_S}`; the same shape for a relay later) and **sends it again before it runs
+   out**, for as long as the holder set is not empty. On the last end it sends the stop
+   (`SOUND {0, 0}`) at once. If the board dies, or a stop is lost, the effect ends by itself when the
+   lease runs out. `LEASE_S` and the renewal period are set with the bytes (bench starting point:
+   120 s, renewed every 60 s). ⛑ An output that must stay **on** when the Central is lost (e.g. a
+   door release) is a per-product rule, to settle with the I/O devices (brief E3–E7).
+7. **A lost end must not hold an output forever.** A limit warning is not re-announced (§15.5), so
+   the board needs a state it can read again: the unit's active limit warnings in its `HEARTBEAT`
+   (one bit per code), added in the same revision. A cause whose heartbeat no longer shows it, whose
+   unit restarted (a new `BOOT_CTR`), or whose unit was retired is **ended**. A cause unit that went
+   OFFLINE keeps its holders until the lease policy of item 6 is decided for that case — open.
+8. **Conditions** (`SE`, brief §9.10) are checked **at the start only**. "On while between 18:00 and
+   08:00" (the board acting on the clock with no event) is not part of this.
+9. **Battery units.** A battery cause reports its end at its next wake (up to 60 s late, §12). A
+   battery **effect** unit takes commands from its parent's mailbox (§12.5) and cannot renew a lease
+   in time: `WHILE` targets mains-powered outputs only, until that is designed.
+10. **A rearmed unit sounds again while its cause is still there** *(v3.19, 2026-12-02, board only)*.
+    A `RESET` passing through the board for a unit drops what the board holds for it (§14.6) and ends
+    that unit as a FIRE cause. **5 s after the last `RESET`** (Rearmar tudo is one `RESET` per unit: the
+    causes are rearmed before their sirens are judged, whatever the order) the board judges the rearmed
+    units again: for every online unit that is **still a cause** — it raised an ALARM (not `0x13`) and
+    no `RESET` for it has passed since, or it has a limit warning raised (`OUT_STATE` bits 0–3 of its
+    last HEARTBEAT; its events for a unit that sends no `OUT_STATE`) — the rules run as on a start
+    (the floor, the match, the conditions as they are now, the action's time), with **only the rearmed
+    units as outputs**. Fire first, then the limit warnings. A rule that reaches a rearmed unit sends
+    its `SOUND` and one `RULE_EVENT` `FIRED`; one that reaches none says nothing. A re-announcement
+    (§7.2) of an alarm that was rearmed does not make the unit a cause again; a **new** ALARM does.
+    **`SILENCE` judges nothing again:** it is how a siren is quieted while the cause lasts. RAM state:
+    a board restart forgets who is in alarm (the limit warnings come back with the heartbeats).
+
+### 14.11 Actions *(v3.18)*
+
+An action is a name for something a unit's firmware already does (brief §9.3). A rule names one by
+`ACTION_ID`.
+
+- **Built in, never stored, never changed:** `1` "Tocar evacuação" = `SOUND` `MODE 1`, until the
+  rearme; `2` "Alerta contínuo" = `MODE 2`, until the rearme. Ids 3–15 are reserved.
+- **User actions**, `ID` ≥ 16, kept by the board (NVS, `REV u16`), at most 16.
+
+**ACTION** record (7 + n bytes): `ID u16 ‖ KIND u8 ‖ MODE u8 ‖ DURATION_S u16 ‖ NAME_LEN u8 ‖ NAME`
+(UTF-8, 1–32 bytes). `KIND` `1` sounder (`2` relay reserved). `MODE` `2` alert · `3` chirp — never
+`1`. `DURATION_S` `0` = until the rearme, else 1–3600.
+
+**`ACTION_TABLE`** — `MSG_TYPE 0x1B` (uplink, board → central, serial only), ≤ 202 bytes, paged — in
+reply to `GET_ACTIONS` and, all pages, after every `SET_ACTION` / `DEL_ACTION`:
+
+| Off | Size | Field |
+|----|------|-------|
+| 0 | 1 | PAGE (1-based) |
+| 1 | 1 | PAGE_COUNT |
+| 2 | 2 | TOTAL user actions |
+| 4 | 2 | REV |
+| 6 | 1 | COUNT (m, ≤ 4) |
+| 7 | … | ACTION[m], ascending `ID` |
+
+The built-in actions are never in the table. An empty table is one page, `TOTAL = 0`, `COUNT = 0`.
+Changing an action changes what the rules naming it do from their **next** start; nothing already
+sounding is touched.
+
+### 14.12 RULE_EVENT — `MSG_TYPE 0x1C` (uplink, board → central, serial only) *(v3.18)*
+
+What the board did with a rule, the moment it did it — the tablet's event history and its "✓ Central"
+come from this, never from the tablet's own reading of the tables. No `F_ACK_REQ`; a lost one is a
+missing line, the unit's own `OUT_STATE` (§7.3) still says what it does.
+
+| Off | Size | Field |
+|----|------|-------|
+| 0 | 2 | RULE_ID (`0` = the floor, §14.6 item 6) |
+| 2 | 1 | WHAT: `1` fired · `2` ended (the cause of a `WHILE` rule ended and the outputs it held were released) · `3` matched, a condition was false — nothing sent · `4` matched, no output found (no sounder behind its selectors) |
+| 3 | 6 | CAUSE_MAC: the unit whose event it was |
+| 9 | 1 | EVENT_CODE of that event (§7.1.2) |
+| 10 | 2 | ACTION_ID |
+| 12 | 1 | MODE sent (`0` for `WHAT` 2–4) |
+| 13 | 2 | T sent, seconds (`0` = until the rearme) |
+| 15 | 1 | COUNT (m, ≤ 16; more outputs than that are sent to, not listed) |
+| 16 | 6·m | MAC[m]: the units the board sent to (`WHAT 1`) or released (`WHAT 2`) |
+
+`MAC[m]` of `WHAT 1` lists the units **this rule's** `SOUND` went to: a unit that another rule won
+on the same event (§14.6 item 4), or that the board is driving until the rearme (§14.10 item 5), is
+not listed, so `WHAT 1` may carry `COUNT 0`. The floor is reported with `RULE_ID 0`, `ACTION_ID 1`:
+`WHAT 1`, or `WHAT 4` when the installation has no sounder. `WHAT 2` is sent per `(RULE_ID, cause
+MAC)` with the units that holder let go (one of them may still be held by another), `EVENT_CODE` =
+the warning that ended last; it is **not** sent when the holders were dropped by `SILENCE` / `RESET`
+or by a change of the rule — the tablet did that itself.
+
+That each unit **took** it is its own ACK to the `SOUND` (which the board passes to the tablet like
+every ACK) and its `OUT_STATE`.
+
+### 14.13 The sounder on the unit *(v3.18)*
+
+- **Who has one:** the unit's image runs the sounder feature and adds `CAPS` bit 3 when its PRODUCT
+  is a siren (`0x0201`) or the bench devkit (`0x02FF` — every bench devkit is a detector **and** a
+  siren until the siren PCB exists). The output pin is the product's `sounder` pin in
+  `tools/pinmap/pinmap.yaml`; a product with none (the devkit today) keeps the state and drives
+  nothing. **Never the status LED** (one LED language).
+- **Patterns** (the pin, active high): `1` evacuate — temporal-3: three 0.5 s pulses 0.5 s apart,
+  then 1.5 s off (on 0.5 · off 0.5 · on 0.5 · off 0.5 · on 0.5 · off 1.5 — a **4 s** cycle), repeated
+  ⛑ NFPA 72 / ISO 8201, EN 54-3 — verify editions; `2` alert — on; `3` chirp — 0.1 s on every 2 s.
+- **`SOUND {MODE, T}`:** starts `MODE` for `T` seconds (`0` = until told to stop) and ACKs OK. What
+  replaces what: while it plays `1` with `T = 0`, a `SOUND` with another `MODE` ≠ 0 is ACKed OK and
+  **ignored**; anything else replaces what was playing. `SOUND {0, …}` stops it — also an
+  evacuation: the board is the one that never sends that stop (§14.10 item 5).
+- **`SILENCE`** (to it or broadcast) and **`RESET`** stop it. A restart starts silent (RAM state);
+  the board's lease or its next start brings it back.
+- **A sounding siren is a unit in ALARM** *(v3.19, 2026-12-02)*: a `SOUND` that starts or changes to
+  `MODE` 1 or 2 — for any `T`, timed and leased sounds included, never the chirp — makes the unit raise
+  EVENT ALARM `SOUNDER_ON` (`0x13`) when it is not already in alarm (a unit in alarm keeps the alarm it
+  has: one latch, one cause; a later alarm of its own detector replaces the cause as any new alarm
+  does). From there it is §7.1.4 unchanged: red blink, re-announced every 60 s, kept across a restart,
+  listed on the tablet as "em alarme — Sirene acionada" with its own **Rearmar**. `SILENCE`, `SOUND 0`
+  and the end of a timed sound stop the sound and **leave the alarm**; only `RESET` to the siren (its
+  own Rearmar, or Rearmar tudo, which sends one `RESET` to each unit in alarm) clears it. The `RESET`
+  of the detector that caused the sound does not reach the sirens: each is rearmed as a unit in alarm.
+- **Reports:** `OUT_STATE` bits 4–6 in every HEARTBEAT, and one extra HEARTBEAT at once on every
+  change (§7.3). A log line on every change.
+- A battery unit has no sounder.
+
+---
+
+## 15. Sensor limits *(v3.17, 2026-11-30)*
+
+Plan and decisions: `docs/phases-development/phase4-cause-and-effect-brief.md` §9.2, §9.5 slice 1,
+§9.7 E2; reference row 5.13. The board ↔ tablet part is serial only; `SET_LIMITS` goes into the mesh.
+
+### 15.1 Model
+
+- The user sets a **minimum and a maximum temperature** and a **minimum and a maximum humidity**,
+  each pair switched on or off, **per zone** (the default of its units) and **per unit** (an override).
+- **The board holds the table** (NVS, a revision `REV u16` that increments on every change) and the
+  tablet keeps a copy from `LIMIT_TABLE`. **Each unit holds its own effective limits** (NVS) and
+  **checks them itself**, so they work with the board, the tablet and the internet all down.
+- A unit's **effective** limits are its own entry if it has one, otherwise its zone's entry, otherwise
+  none. A zone change (`SET_DEVICE_IDS`) changes them.
+- These are **not fire rules**: §7.1.6 is untouched, and a limit can neither delay nor disable a fire
+  alarm. A crossed limit is an **ALERT** (severity 2, not latched, §7.1.4).
+- Caps: one entry per zone (≤ 64) and one per unit (≤ 120, the device table's cap). A zone that has a
+  limit entry counts as in use for `DEL_LABEL` (`DETAIL 0x08`).
+
+### 15.2 LIMIT record (14 bytes)
+
+| Off | Size | Field |
+|----|------|-------|
+| 0 | 1 | SCOPE: `1` zone · `2` unit |
+| 1 | 6 | REF: SCOPE 1 → `ZONE_ID u16` then 4 zero bytes; SCOPE 2 → the unit's MAC |
+| 7 | 1 | FLAGS: bit 0 `TEMP_ON` · bit 1 `HUM_ON` · bits 2–7 `0` |
+| 8 | 2 | T_MIN: int16, °C × 10 |
+| 10 | 2 | T_MAX: int16, °C × 10 |
+| 12 | 1 | H_MIN: whole % |
+| 13 | 1 | H_MAX: whole % |
+
+Valid when its flag is set: −20.0 °C ≤ `T_MIN` and `T_MAX` ≤ 55.0 °C (above 55 °C the fire alarm of
+§7.1.6 already acts), `T_MIN` ≤ `T_MAX` − 2.0 °C; 5 % ≤ `H_MIN` and `H_MAX` ≤ 95 % (above it
+`SENSOR_WET` already acts), `H_MIN` ≤ `H_MAX` − 10 %. With a flag clear its two values are stored as
+sent and not checked, so a switched-off pair keeps the numbers the user typed.
+
+### 15.3 Board ↔ tablet: `SET_LIMIT`, `DEL_LIMIT`, `GET_LIMITS`, `LIMIT_TABLE`
+
+The commands are in §7.6 (`0x27`–`0x29`). **`LIMIT_TABLE`** — `MSG_TYPE 0x1A` (uplink, board → central,
+serial only), ≤ 202 bytes, paged — is sent in reply to `GET_LIMITS` (the tablet asks on link-up after
+`GET_LABELS`) and, all pages, after every `SET_LIMIT` / `DEL_LIMIT`:
+
+| Off | Size | Field |
+|----|------|-------|
+| 0 | 1 | PAGE (1-based) |
+| 1 | 1 | PAGE_COUNT |
+| 2 | 2 | TOTAL entries |
+| 4 | 2 | REV: revision of the limit table |
+| 6 | 1 | COUNT (m, ≤ 13) |
+| 7 | 14·m | LIMIT[m] (§15.2) |
+
+An empty table is one page, `TOTAL = 0`, `COUNT = 0` — silence means a board that does not know this
+section. What the tablet shows is **this table as the board sent it**; a `SET_LIMIT` is confirmed by the
+pages that come back.
+
+### 15.4 Board → unit: `SET_LIMITS`
+
+`SET_LIMITS` (`COMMAND 0x09`, §7.6) carries the unit's **effective** limits: `REV` (the limit table's
+revision they were computed from — kept by the unit for diagnostics), `FLAGS` and the four values as
+in §15.2; `FLAGS = 0` means no limits. The unit validates, stores them in NVS, applies them from its
+next reading and ACKs OK; `DST_MAC` must be its own MAC.
+
+- **Who gets it:** only units whose `CAPS` (§7.11) has `TEMPERATURE` or `HUMIDITY`; a flag for a sensor
+  the unit lacks is cleared by the board before sending. A unit that states no `CAPS` is never sent it.
+- **When:** after every change of the unit's effective limits (`SET_LIMIT`, `DEL_LIMIT`, a zone change),
+  and after every `NAME_ANNOUNCE` of the unit (a mains unit's boot, a battery unit's bind) — cheap, and
+  it repairs a unit that was replaced or reflashed.
+- **Until acknowledged:** the board sets the device-table flag `PENDING_LIMITS` (§7.12) and clears it on
+  the unit's ACK OK. While it is set, the board sends it again on the next frame it hears from that unit,
+  at most once a minute. Each time the flag changes, the board sends the `DEVICE_TABLE` page holding
+  that unit (in the format the tablet last asked), so the tablet shows "enviando aos detectores" and
+  then "confirmado pelo detector".
+- **Battery units:** through the parent's mailbox (§12.5); a newer `SET_LIMITS` replaces an older one
+  there. The unit applies it on the wake that takes it.
+
+### 15.5 Evaluation on the unit
+
+On the full-resolution reading, never by the central:
+
+| Limit (its flag set) | Raises | Clears — EVENT type OK, the same code |
+|---|---|---|
+| temperature > `T_MAX` | ALERT `TEMP_HIGH` `0x0F` | temperature ≤ `T_MAX` − 1.0 °C |
+| temperature < `T_MIN` | ALERT `TEMP_LOW` `0x10` | temperature ≥ `T_MIN` + 1.0 °C |
+| humidity > `H_MAX` | ALERT `HUMIDITY_HIGH` `0x11` | humidity ≤ `H_MAX` − 3 % |
+| humidity < `H_MIN` | ALERT `HUMIDITY_LOW` `0x12` | humidity ≥ `H_MIN` + 3 % |
+
+- **Counts, to raise and to clear:** 10 consecutive 1 s samples on a mains unit; 2 consecutive 60 s
+  wakes on a battery unit (as `SENSOR_WET`, §7.1.6).
+- **The clear is an EVENT of type OK (`0x01`) carrying the same EVENT_CODE** — "a temperatura voltou ao
+  normal" — not a RESTORE with a `FAULT_CODE`: a limit is not a fault. Decided 2026-11-30 (brief E2):
+  the warning clears by itself; every crossing stays in the event history.
+- The EVENT carries the reading that decided it (`TEMP`, `HUMIDITY`), sets `F_ACK_REQ` and takes the
+  fast phase of §7.2 (3 retries, 2 s); no re-announcement (it is not an alarm). A battery unit's goes
+  through custody tier 1 and, with no parent, the outbox (§12.6).
+- **Not evaluated** while the sensor is in `SENSOR_FAULT` (the states are kept until a good reading
+  decides), nor while the unit is in ALARM (the alarm says more; evaluation resumes after `RESET`).
+- **When the limits change** (`SET_LIMITS`), an active state whose limit is gone — its flag cleared, or
+  the reading now inside the new value with its margin — is cleared at once with its OK event; the
+  others keep counting against the new values.
+- **State:** RAM on a mains unit (a restart starts "inside"), RTC memory on a battery unit.
+- **LED:** none of its own. The EVENT is a message frame like any other (blue 500 ms when sent, cyan
+  when the central's ACK comes back — reference §3.7 row 7.7, unchanged).
+
+### 15.6 The central
+
+- A unit is "Temperatura alta / baixa", "Umidade alta / baixa" from the last of these codes it raised
+  until the OK with the same code. **Never shown as an alarm, never latched, no RESET needed.**
+- An older central shows the four codes as unknown ALERTs and the OK as a status line.
+- A rule whose cause is one of these events ("QUANDO temperatura alta em …") is a `LIMIT` rule of §14
+  *(v3.18)*. The unit also carries its active warnings in `OUT_STATE` (§7.3), and the central takes
+  that byte as the truth: a warning whose event was lost appears, one whose end was lost goes.
 
 ---
 

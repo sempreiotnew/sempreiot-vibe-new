@@ -48,6 +48,7 @@ typedef enum {
 #define SIOT_DEV_F_PENDING_RENAME       0x04
 #define SIOT_DEV_F_HEARD_WHILE_RETIRED  0x08
 #define SIOT_DEV_F_PENDING_DECOMMISSION 0x10
+#define SIOT_DEV_F_PENDING_LIMITS       0x20 /* v3.17 §15.4: the unit has not ACKed its current SET_LIMITS */
 
 #define SIOT_DEV_ROLE_UNKNOWN 0xFF
 #define SIOT_DEVTAB_FW_MAX_LEN 24 /* = SAFR_FW_MAX_LEN */
@@ -66,6 +67,7 @@ typedef struct {
     uint16_t zone_id;       /* label ids (spec §14.1), SAFR_LABEL_ID_NONE = none */
     uint16_t address_id;
     uint8_t  link;          /* SAFR_DT_LINK_* (spec §7.12 format 2) */
+    uint16_t caps;          /* CAPS the unit announced (spec §7.11 v3.17), 0 = not stated */
     uint8_t  layer;         /* RAM only: mesh LAYER of its last HEARTBEAT / TOPOLOGY, 0 = not this boot */
 } siot_devtab_entry_t;
 
@@ -104,6 +106,11 @@ esp_err_t siot_devtab_announce(const uint8_t mac[6], const char *name, uint8_t r
  * ESP_ERR_NOT_FOUND when the MAC is unknown. */
 esp_err_t siot_devtab_set_product(const uint8_t mac[6], uint16_t product, uint8_t hw_rev, const char *fw);
 
+/* NAME_ANNOUNCE v3.17: what the unit can do (CAPS, only when the frame
+ * carried both bytes). Stored only when it changed. Creates nothing:
+ * ESP_ERR_NOT_FOUND when the MAC is unknown. */
+esp_err_t siot_devtab_set_caps(const uint8_t mac[6], uint16_t caps);
+
 /* /enroll hint from a phone: creates an `expected` entry (no-op when known). */
 esp_err_t siot_devtab_hint(const uint8_t mac[6], const char *name);
 
@@ -122,8 +129,14 @@ esp_err_t siot_devtab_set_ids(const uint8_t mac[6], uint16_t zone_id, uint16_t a
  * ESP_ERR_INVALID_STATE = it already had one; ESP_ERR_NOT_FOUND unknown MAC. */
 esp_err_t siot_devtab_set_address_if_unset(const uint8_t mac[6], uint16_t address_id);
 
-/* true when any entry carries this label (DEL_LABEL refuses, spec §7.6 0x08). */
+/* true when an entry that is not RETIRED carries this label (DEL_LABEL
+ * refuses, spec §7.6 0x08). A removed unit keeps its ids for a Reativar, and
+ * never holds a label in place: the tablet does not list it there. */
 bool siot_devtab_uses_label(uint8_t kind, uint16_t id);
+
+/* The label was deleted: the RETIRED entries that still carried it carry none
+ * (an id must never outlive its label). Returns how many changed. */
+size_t siot_devtab_clear_label(uint8_t kind, uint16_t id);
 
 /* ESP_ERR_NOT_FOUND when unknown. */
 esp_err_t siot_devtab_retire(const uint8_t mac[6], bool pending_decommission);
@@ -135,8 +148,17 @@ esp_err_t siot_devtab_forget(const uint8_t mac[6]);
  * whether to originate a DECOMMISSION. ESP_ERR_NOT_FOUND when old unknown. */
 esp_err_t siot_devtab_replace(const uint8_t old_mac[6], const uint8_t new_mac[6], int64_t now_ms,
                               bool *old_online_out);
-/* Clears PENDING_RENAME / PENDING_DECOMMISSION after the command went out. */
+/* Clears PENDING_RENAME / PENDING_DECOMMISSION after the command went out
+ * (and PENDING_LIMITS on the unit's ACK). */
 esp_err_t siot_devtab_clear_flags(const uint8_t mac[6], uint8_t flags);
+
+/* Sets operator flags (PENDING_LIMITS). Persisted only when one was not set
+ * yet. ESP_ERR_NOT_FOUND when unknown. */
+esp_err_t siot_devtab_set_flags(const uint8_t mac[6], uint8_t flags);
+
+/* The MACs of the entries whose zone is `zone_id` (≠ 0), retired ones left
+ * out; up to `max`. Returns the count. */
+size_t siot_devtab_macs_in_zone(uint16_t zone_id, uint8_t (*out)[6], size_t max);
 
 /* The board learned out of band that `mac` is gone (its root TCP session
  * dropped): age its last-seen so snapshot() derives MISSING now instead of

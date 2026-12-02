@@ -1,0 +1,731 @@
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sempreiot_central_app/core/database/app_database.dart';
+import 'package:sempreiot_central_app/features/central/application/cause_rules_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/credentials_admin_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/device_labels_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/ota_push_report.dart';
+import 'package:sempreiot_central_app/features/central/application/ota_push_state.dart';
+import 'package:sempreiot_central_app/features/central/application/rules_view_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/safr_downlink_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/safr_traffic_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/sensor_limits_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/serial_link_provider.dart';
+import 'package:sempreiot_central_app/features/central/application/topology_provider.dart';
+import 'package:sempreiot_central_app/features/central/domain/limits/sensor_limits.dart';
+import 'package:sempreiot_central_app/features/central/domain/rules/cause_rules.dart';
+import 'package:sempreiot_central_app/features/central/domain/safr/safr_v2_payloads.dart';
+import 'package:sempreiot_central_app/features/central/presentation/screens/system_config_screen.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/actions_tab.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_editor.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_views.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/rules_tab.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/sensor_limits_tab.dart';
+
+/// "Configuração do sistema" → "O que acontece" and "Ações" (phase 4 brief
+/// §9.4, §9.13; protocol §14): laid out in both orientations at phone and
+/// tablet sizes with a realistic installation, "Salvar na Central" sends
+/// SET_RULE / SET_ACTION and the status follows what came back — never
+/// ahead of it —, the switch sends at once, an action in use cannot be
+/// deleted, and "Testar sem som" sends IDENTIFY and nothing else.
+void main() {
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  const board = '7C:4F:AD:AE:85:90';
+  String mac(int n) =>
+      '5A:46:52:00:00:${n.toRadixString(16).padLeft(2, '0').toUpperCase()}';
+
+  const detector = SafrCaps.smoke | SafrCaps.temperature | SafrCaps.humidity;
+  TopologyNode node(int n, String name,
+          {required int caps,
+          int zone = 0,
+          int product = 0x02FF,
+          int? sounder,
+          int warnings = 0,
+          SafrEventCode? alarm,
+          bool retired = false}) =>
+      TopologyNode(
+        mac: mac(n),
+        role: SafrNodeRole.node,
+        layer: 2,
+        parentMac: board,
+        rssi: -60,
+        batteryPct: null,
+        online: true,
+        lastSeenAt: DateTime.now().toUtc(),
+        alarmLatched: alarm != null,
+        alarmCode: alarm,
+        name: name,
+        zoneId: zone,
+        boardState: retired ? SafrDeviceState.retired : SafrDeviceState.online,
+        boardFlags: 0x01,
+        caps: caps,
+        productCode: product,
+        sounderMode: sounder,
+        limitWarnings: warnings,
+      );
+
+  // Three zones, three detectors, seven sirens (one sounding, one with a
+  // long name, one with no zone) and a retired siren.
+  final mesh = [
+    node(1, 'Detector — recepção', caps: detector, zone: 1),
+    node(2, 'Detector — rack 2',
+        caps: detector, zone: 3, warnings: safrLimitWarnTempHigh),
+    node(3, 'Detector — garagem', caps: detector),
+    node(4, 'Sirene — corredor térreo',
+        caps: SafrCaps.sounder, zone: 1, product: 0x0201),
+    node(5, 'Sirene — portaria',
+        caps: SafrCaps.sounder, zone: 1, product: 0x0201),
+    node(6, 'Sirene — 1º andar',
+        caps: SafrCaps.sounder, zone: 2, product: 0x0201),
+    node(7, 'Sirene — sala de servidores, ao lado do nobreak do rack',
+        caps: SafrCaps.sounder, zone: 3, product: 0x0201, sounder: 2),
+    node(8, 'Sirene — garagem', caps: SafrCaps.sounder, product: 0x0201),
+    node(9, 'Sirene — escada',
+        caps: SafrCaps.sounder, zone: 2, product: 0x0201),
+    node(10, 'Sirene — depósito',
+        caps: SafrCaps.sounder, zone: 2, product: 0x0201),
+    node(11, 'Sirene — antiga',
+        caps: SafrCaps.sounder, zone: 1, product: 0x0201, retired: true),
+  ];
+
+  const srv = SafrAction(
+      id: 16, mode: 2, durationS: 120, name: 'Aviso sala de servidores');
+  const beep =
+      SafrAction(id: 17, mode: 3, durationS: 10, name: 'Bipe de teste');
+
+  SafrRule fireZone(int id, int zone, {bool enabled = true}) => SafrRule(
+        id: id,
+        enabled: enabled,
+        causeEvent: SafrRuleCause.fire,
+        cause: SafrSelector.zone(zone),
+        actionId: safrActionEvacuateId,
+        effects: [SafrSelector.zone(zone)],
+      );
+  final conditioned = SafrRule(
+    id: 4,
+    causeEvent: SafrRuleCause.limit,
+    causeMask: safrRuleMaskAny,
+    cause: const SafrSelector.zone(3),
+    actionId: 16,
+    duration: SafrRuleDuration.whileCause,
+    effects: const [SafrSelector.zone(3)],
+    conditions: [
+      const SafrTimeCondition(fromMin: 1080, toMin: 480),
+      SafrReadingCondition(
+          mac: mac(2), humidity: false, above: true, value: 300),
+    ],
+  );
+  final direct = SafrRule(
+    id: 5,
+    causeEvent: SafrRuleCause.fire,
+    cause: SafrSelector.unit(mac(3)),
+    actionId: safrActionEvacuateId,
+    effects: [SafrSelector.unit(mac(8))],
+  );
+  // Names a zone that was deleted and a retired siren: a fault to show.
+  final faulty = SafrRule(
+    id: 6,
+    causeEvent: SafrRuleCause.fire,
+    cause: const SafrSelector.zone(9),
+    actionId: safrActionAlertId,
+    effects: [SafrSelector.unit(mac(11))],
+  );
+  final rules = [
+    fireZone(1, 1),
+    fireZone(2, 2),
+    fireZone(3, 3, enabled: false),
+    conditioned,
+    direct,
+    faulty,
+  ];
+
+  const sizes = <String, Size>{
+    'tablet landscape': Size(1280, 800),
+    'tablet portrait': Size(800, 1280),
+    'phone portrait': Size(360, 640),
+    'phone landscape': Size(640, 360),
+  };
+
+  late StateProvider<RuleTable> ruleTable;
+  late StateProvider<ActionTable> actionTable;
+  late _FakeDownlink link;
+  late AppDatabase db;
+
+  Future<void> pump(
+    WidgetTester tester,
+    Size size, {
+    int tab = SystemConfigScreen.tabRules,
+    RuleTable? rulesHeld,
+    ActionTable? actionsHeld,
+    SerialLinkStatus linkStatus = SerialLinkStatus.connected,
+    bool realTables = false,
+    List<TopologyNode>? nodes,
+  }) async {
+    db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    ruleTable = StateProvider<RuleTable>(
+        (_) => rulesHeld ?? RuleTable(rev: 3, rules: rules));
+    actionTable = StateProvider<ActionTable>(
+        (_) => actionsHeld ?? const ActionTable(rev: 2, actions: [srv, beep]));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          topologyProvider.overrideWithValue(nodes ?? mesh),
+          labelIndexProvider.overrideWithValue(const LabelIndex({
+            (1, 1): 'Zona A — Térreo',
+            (1, 2): 'Zona B — 1º andar',
+            (1, 3): 'Sala de servidores',
+          })),
+          if (!realTables) ...[
+            ruleTableProvider.overrideWith((ref) => ref.watch(ruleTable)),
+            actionTableProvider.overrideWith((ref) => ref.watch(actionTable)),
+          ],
+          limitTableProvider.overrideWith((ref) => const LimitTable(rev: 1)),
+          serialLinkProvider.overrideWith((ref) => _Link(linkStatus)),
+          safrDownlinkProvider.overrideWith((ref) => link = _FakeDownlink(ref)),
+          safrTrafficProvider.overrideWithValue(SafrTrafficBus()),
+          otaPushViewProvider.overrideWithValue(const OtaPushState()),
+          // Editing already unlocked: the PIN screen has its own tests.
+          configEditorRoleProvider.overrideWith((ref) => EditorRole.admin),
+        ],
+        child: MaterialApp(home: SystemConfigScreen(initialTab: tab)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    container(tester).read(safrDownlinkProvider);
+  }
+
+  Future<void> reveal(WidgetTester tester, Finder f) async {
+    await tester.ensureVisible(f);
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  Future<void> tap(WidgetTester tester, Finder f) async {
+    await reveal(tester, f);
+    await tester.tap(f);
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  String text(WidgetTester tester, Key key) =>
+      tester.widget<Text>(find.byKey(key)).data!;
+
+  for (final s in sizes.entries) {
+    testWidgets('both tabs laid out without overflow — ${s.key}',
+        (tester) async {
+      await pump(tester, s.value);
+      final wide = s.value.width >= RulesTab.twoPaneWidth;
+      expect(tester.takeException(), isNull);
+      expect(find.text('Configuração do sistema'), findsOneWidget);
+      // The four tabs, in the mockup's order.
+      expect(
+          tester.widgetList<Tab>(find.byType(Tab)).map((t) => t.text).toList(),
+          ['Zonas', 'O que acontece', 'Ações', 'Limites dos sensores']);
+
+      // Frases: every rule as a sentence, with what this step really does.
+      expect(find.byKey(RulesTab.keyFloor), findsOneWidget);
+      expect(find.textContaining('nada toca ainda'), findsOneWidget);
+      for (final r in rules) {
+        expect(find.byKey(RuleCard.cardKey(r.id)), findsOneWidget);
+      }
+      expect(find.text('entre 18:00 e 08:00'), findsOneWidget);
+      expect(find.text('Detector — rack 2 acima de 30 °C'), findsOneWidget);
+      expect(find.text('enquanto durar'), findsOneWidget);
+      expect(find.text('vínculo direto'), findsOneWidget);
+      // A rule that names what is gone is shown as a fault, never hidden.
+      expect(find.text('A zona da causa foi apagada.'), findsOneWidget);
+      expect(text(tester, RuleCard.statusKey(1)), 'Confirmado pela Central');
+      expect(text(tester, RuleCard.statusKey(3)),
+          'Desligada · confirmada pela Central');
+      expect(find.textContaining('Exportar'), findsNothing);
+
+      // The editor: beside the list when wide, in its place when narrow.
+      if (!wide) {
+        expect(find.byType(RuleEditor), findsNothing);
+        await tap(tester, find.text('entre 18:00 e 08:00'));
+        expect(find.byKey(RulesTab.keyBack), findsOneWidget);
+      } else {
+        await tap(tester, find.text('entre 18:00 e 08:00'));
+      }
+      expect(tester.takeException(), isNull);
+      expect(find.byType(RuleEditor), findsOneWidget);
+      expect(find.text('Regra 4'), findsOneWidget);
+      expect(find.text('Botão de emergência — em breve'), findsOneWidget);
+      expect(
+          find.text('Confirmação por 2 detectores · em breve'), findsNothing);
+      expect(find.text('POR QUANTO TEMPO'), findsOneWidget);
+      expect(find.text('O tempo da ação (2 min)'), findsOneWidget);
+      // Evacuation is for fire only: not offered to a limit rule.
+      await reveal(tester, find.byKey(RuleEditor.actionKey(1)));
+      expect(find.text('só para incêndio'), findsOneWidget);
+      await reveal(tester, find.byKey(RuleEditor.keySave));
+      expect(tester.takeException(), isNull);
+      if (!wide) {
+        await tap(tester, find.text('Voltar às regras'));
+        expect(find.byType(RuleEditor), findsNothing);
+      }
+
+      // Matriz: seven outputs, the action in each cell, the count row.
+      await tap(tester, find.byKey(RulesTab.viewKey(RulesView.matriz)));
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(RuleMatrix.cellKey(1, mac(4))), findsOneWidget);
+      expect(find.byKey(RuleMatrix.cellKey(1, mac(6))), findsNothing);
+      expect(find.text('Aviso sala de servidores · SE'), findsOneWidget);
+      expect(find.text('desligada'), findsOneWidget);
+      expect(text(tester, RuleMatrix.countKey(mac(4))), '1 regra');
+      // Zone 2's rule reaches every siren of zone 2.
+      expect(text(tester, RuleMatrix.countKey(mac(9))), '1 regra');
+      // The sounding siren says so, by its own heartbeat.
+      expect(find.text('Tocando: alerta'), findsWidgets);
+      // The retired siren is not a column.
+      expect(find.byKey(RuleMatrix.countKey(mac(11))), findsNothing);
+
+      // Mapa: a detector lights what it triggers.
+      await tap(tester, find.byKey(RulesTab.viewKey(RulesView.mapa)));
+      expect(tester.takeException(), isNull);
+      await tap(tester, find.byKey(RuleMap.tileKey(mac(3))));
+      expect(text(tester, RuleMap.keyTitle), 'Detector — garagem');
+      expect(find.textContaining('Aciona 1 sirene'), findsOneWidget);
+      expect(find.text('aciona: Evacuação · R5'), findsOneWidget);
+      await tap(tester, find.byKey(RuleMap.tileKey(mac(4))));
+      expect(
+          find.textContaining('É acionada por 1 dispositivo'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('Vínculos'), findsNothing);
+
+      // Ações.
+      await tester.tap(find.text('Ações').first);
+      await tester.pumpAndSettle(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull);
+      expect(find.text('DO SISTEMA'), findsOneWidget);
+      expect(find.text('CRIADAS POR VOCÊ'), findsOneWidget);
+      expect(find.byKey(ActionsTab.itemKey(1)), findsOneWidget);
+      expect(find.byKey(ActionsTab.itemKey(17)), findsOneWidget);
+      if (s.value.width < ActionsTab.twoPaneWidth) {
+        await tap(tester, find.byKey(ActionsTab.itemKey(16)));
+        expect(find.byKey(ActionsTab.keyBack), findsOneWidget);
+      }
+      expect(find.byKey(ActionsTab.keyName), findsOneWidget);
+      expect(find.text('Regra 4 · Fora do limite · Sala de servidores'),
+          findsOneWidget);
+      await reveal(tester, find.byKey(ActionsTab.keyDelete));
+      expect(tester.takeException(), isNull);
+      // A built-in action is locked.
+      if (s.value.width < ActionsTab.twoPaneWidth) {
+        await tap(tester, find.text('Voltar às ações'));
+      }
+      await tap(tester, find.byKey(ActionsTab.itemKey(1)));
+      expect(find.textContaining('definido pela norma'), findsOneWidget);
+      expect(find.byKey(ActionsTab.keySave), findsNothing);
+      expect(find.byKey(ActionsTab.keyDelete), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('a Central that never sent its tables needs the new firmware',
+      (tester) async {
+    await pump(tester, const Size(1280, 800),
+        rulesHeld: const RuleTable.unknown(),
+        actionsHeld: const ActionTable.unknown());
+    expect(find.byKey(RulesTab.keyUnknown), findsOneWidget);
+    expect(find.textContaining('precisa do firmware novo'), findsOneWidget);
+    expect(find.byKey(RulesTab.keyAdd), findsNothing);
+    await tester.tap(find.text('Ações').first);
+    await tester.pumpAndSettle(const Duration(milliseconds: 50));
+    expect(find.byKey(ActionsTab.keyUnknown), findsOneWidget);
+    expect(find.byKey(ActionsTab.keyAdd), findsNothing);
+  });
+
+  testWidgets(
+      'an older Central that sends nothing for GET_RULES: the note, from the '
+      'real providers and an empty database', (tester) async {
+    await pump(tester, const Size(1280, 800), realTables: true);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(RulesTab.keyUnknown), findsOneWidget);
+    expect(find.textContaining('precisa do firmware novo'), findsOneWidget);
+    expect(find.byKey(RulesTab.keyAdd), findsNothing);
+    expect(find.byType(RuleCard), findsNothing);
+    // The database streams close on a timer: unmount first.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 10));
+  });
+
+  testWidgets('a fire alarm locks the rules; a sounding siren does not',
+      (tester) async {
+    // A siren told to sound is in alarm ("Sirene acionada"): no lock.
+    await pump(tester, const Size(1280, 800),
+        nodes: [
+          ...mesh.skip(1),
+          node(4, 'Sirene — corredor térreo',
+              caps: SafrCaps.sounder,
+              zone: 1,
+              product: 0x0201,
+              alarm: SafrEventCode.sounderOn),
+        ]..removeWhere((n) => n.mac == mac(4) && !n.alarmLatched));
+    expect(find.byKey(RulesTab.keyBlocked), findsNothing);
+    expect(tester.widget<Switch>(find.byKey(RuleCard.switchKey(1))).onChanged,
+        isNotNull);
+    // A warning is raised (rack 2) and a limit rule exists: said, not locked.
+    expect(find.byKey(RulesTab.keyWarningNow), findsOneWidget);
+    expect(
+        find.textContaining('vale a partir do próximo aviso'), findsOneWidget);
+
+    // A detector in fire alarm: read-only, with the reason.
+    await pump(tester, const Size(1280, 800), nodes: [
+      node(1, 'Detector — recepção',
+          caps: detector, zone: 1, alarm: SafrEventCode.smokeAlarm),
+      ...mesh.skip(1),
+    ]);
+    expect(find.byKey(RulesTab.keyBlocked), findsOneWidget);
+    expect(find.textContaining('Há alarme de incêndio ativo'), findsWidgets);
+    expect(find.byKey(RulesTab.keyWarningNow), findsNothing);
+    expect(tester.widget<Switch>(find.byKey(RuleCard.switchKey(1))).onChanged,
+        isNull);
+    expect(
+        tester.widget<ButtonStyleButton>(find.byKey(RulesTab.keyAdd)).onPressed,
+        isNull);
+    expect(link.rules, isEmpty);
+  });
+
+  testWidgets('link down: read-only, with the reason', (tester) async {
+    await pump(tester, const Size(1280, 800),
+        linkStatus: SerialLinkStatus.disconnected);
+    expect(
+        find.textContaining('Central desconectada: só leitura'), findsWidgets);
+    expect(tester.widget<Switch>(find.byKey(RuleCard.switchKey(1))).onChanged,
+        isNull);
+    expect(
+        tester
+            .widget<ButtonStyleButton>(find.byKey(RuleCard.testKey(1)))
+            .onPressed,
+        isNull);
+    expect(
+        tester.widget<ButtonStyleButton>(find.byKey(RulesTab.keyAdd)).onPressed,
+        isNull);
+    expect(link.rules, isEmpty);
+  });
+
+  testWidgets('Salvar sends SET_RULE; the status follows what came back',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    // Rule 1 is in the editor. Nothing typed: nothing to save.
+    final save = find.byKey(RuleEditor.keySave);
+    expect(tester.widget<ButtonStyleButton>(save).onPressed, isNull);
+
+    // Add "Todas as sirenes" to its outputs.
+    await tap(tester,
+        find.byKey(RuleEditor.effectKey(const SafrSelector.everywhere())));
+    expect(text(tester, RuleCard.statusKey(1)),
+        'Alterada · ainda não está na Central');
+    expect(link.rules, isEmpty);
+
+    await tap(tester, save);
+    final sent = rules[0].copyWith(
+        effects: const [SafrSelector.zone(1), SafrSelector.everywhere()]);
+    expect(link.rules, [sent]);
+    // ACKed by the Central, and still not shown as confirmed.
+    expect(text(tester, RuleCard.statusKey(1)), 'Enviando à Central…');
+    expect(text(tester, RuleEditor.keyStatus), 'Enviando à Central…');
+
+    // The Central's table comes back holding it.
+    container(tester).read(ruleTable.notifier).state =
+        RuleTable(rev: 4, rules: [sent, ...rules.skip(1)]);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(text(tester, RuleCard.statusKey(1)),
+        startsWith('Confirmado pela Central · '));
+    expect(tester.widget<ButtonStyleButton>(save).onPressed, isNull);
+    final audit = await tester.runAsync(() => db.recentAudit());
+    expect(audit!.single.action, 'rule_set');
+  });
+
+  testWidgets('a refusal is said, and nothing is shown as confirmed',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    await tap(tester,
+        find.byKey(RuleEditor.effectKey(const SafrSelector.everywhere())));
+    link.answer = const LifecycleResult(false, SafrAckDetail.tableFull);
+    await tap(tester, find.byKey(RuleEditor.keySave));
+    expect(text(tester, RuleCard.statusKey(1)),
+        'A Central recusou: a Central não guarda mais nenhuma.');
+    await tester.pump(const Duration(seconds: 5)); // the notice goes
+  });
+
+  testWidgets('the switch sends at once, only the switch', (tester) async {
+    await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RuleCard.switchKey(3)));
+    expect(link.rules, [rules[2].copyWith(enabled: true)]);
+    expect(text(tester, RuleCard.statusKey(3)), 'Enviando à Central…');
+    container(tester).read(ruleTable.notifier).state =
+        RuleTable(rev: 4, rules: [
+      for (final r in rules) r.id == 3 ? r.copyWith(enabled: true) : r,
+    ]);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(text(tester, RuleCard.statusKey(3)),
+        startsWith('Confirmado pela Central'));
+    expect(
+        tester.widget<Switch>(find.byKey(RuleCard.switchKey(3))).value, isTrue);
+  });
+
+  testWidgets('Nova regra: the tablet chooses the id; fire offers no SE',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RulesTab.keyAdd));
+    expect(find.text('Regra 7'), findsOneWidget);
+    expect(find.byKey(RuleCard.cardKey(7)), findsOneWidget);
+    expect(find.text('escolha uma saída'), findsOneWidget);
+    // Fire: no condition, no "enquanto durar".
+    expect(find.byKey(RuleEditor.keyAddCondition), findsNothing);
+    expect(
+        find.textContaining('nenhuma condição pode impedir'), findsOneWidget);
+    await tap(tester, find.byKey(RuleEditor.keyDurationWhile));
+    expect(find.text('enquanto durar'), findsOneWidget); // only rule 4's
+    // No output yet: it cannot be saved.
+    expect(
+        tester
+            .widget<ButtonStyleButton>(find.byKey(RuleEditor.keySave))
+            .onPressed,
+        isNull);
+
+    // A limit cause: evacuation leaves, conditions are offered.
+    await tap(tester, find.byKey(RuleEditor.keyCauseLimit));
+    await tap(tester, find.byKey(RuleEditor.keyAddCondition));
+    expect(
+        find.text('Confirmação por 2 detectores · em breve'), findsOneWidget);
+    await tap(tester, find.byKey(RuleEditor.keyAddTime));
+    await tap(tester, find.byKey(RuleEditor.keyDurationWhile));
+    await tap(
+        tester, find.byKey(RuleEditor.effectKey(SafrSelector.unit(mac(7)))));
+    await tap(tester, find.byKey(RuleEditor.keySave));
+    expect(
+        link.rules.single,
+        SafrRule(
+          id: 7,
+          causeEvent: SafrRuleCause.limit,
+          causeMask: safrRuleMaskAny,
+          cause: const SafrSelector.everywhere(),
+          actionId: safrActionAlertId,
+          duration: SafrRuleDuration.whileCause,
+          effects: [SafrSelector.unit(mac(7))],
+          conditions: const [SafrTimeCondition(fromMin: 1080, toMin: 480)],
+        ));
+    // The record the board gets is one it takes.
+    expect(link.rules.single.problem, isNull);
+    container(tester).read(ruleTable.notifier).state =
+        RuleTable(rev: 4, rules: [...rules, link.rules.single]);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(text(tester, RuleCard.statusKey(7)),
+        startsWith('Confirmado pela Central'));
+  });
+
+  testWidgets('"Um dispositivo…" for a limit offers only units that measure',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    await tap(tester, find.text('entre 18:00 e 08:00')); // rule 4, a limit
+    await tap(tester, find.byKey(RuleEditor.keyWhereUnit));
+    final editor = find.byType(RuleEditor);
+    expect(
+        find.descendant(of: editor, matching: find.text('Detector — garagem')),
+        findsWidgets);
+    expect(find.textContaining('Só aparecem os dispositivos que medem'),
+        findsOneWidget);
+    // No siren in the pick list of the cause (they are under ENTÃO only).
+    final rule = container(tester).read(ruleDraftsProvider)[4]!;
+    expect(rule.cause, SafrSelector.unit(mac(1)));
+  });
+
+  testWidgets('templates add drafts; nothing is sent until Salvar',
+      (tester) async {
+    await pump(tester, const Size(1280, 800),
+        rulesHeld: const RuleTable(rev: 1));
+    expect(find.textContaining('Nenhuma regra ainda'), findsOneWidget);
+    await tap(tester, find.byKey(RulesTab.keyTemplateZones));
+    // One fire rule per zone that has a siren.
+    expect(find.byType(RuleCard), findsNWidgets(3));
+    expect(link.rules, isEmpty);
+    await tap(tester, find.byKey(RulesTab.keySaveAll));
+    expect(link.rules, [fireZone(1, 1), fireZone(2, 2), fireZone(3, 3)]);
+    container(tester).read(ruleTable.notifier).state =
+        RuleTable(rev: 2, rules: link.rules);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(RulesTab.keySaveAll), findsNothing);
+
+    await tap(tester, find.byKey(RulesTab.keyTemplateGeneral));
+    expect(find.byKey(RuleCard.cardKey(4)), findsOneWidget);
+    expect(find.text('Todas as sirenes'), findsWidgets);
+  });
+
+  testWidgets('"Testar sem som" sends IDENTIFY to the outputs, nothing else',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RuleCard.testKey(1)));
+    // Zone 1's sirens — never the retired one, never a detector.
+    expect(link.identified, [mac(4), mac(5)]);
+    expect(link.rules, isEmpty);
+    expect(find.textContaining('Teste: 2 sirenes piscando, sem som'),
+        findsWidgets);
+    await tester.pump(const Duration(seconds: dryRunSeconds + 1));
+    expect(find.textContaining('Teste:'), findsNothing);
+  });
+
+  testWidgets('Apagar regra asks twice, then sends DEL_RULE', (tester) async {
+    await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RuleEditor.keyDelete));
+    expect(link.deletedRules, isEmpty);
+    expect(find.textContaining('Toque de novo para apagar'), findsOneWidget);
+    await tap(tester, find.byKey(RuleEditor.keyDelete));
+    expect(link.deletedRules, [1]);
+    container(tester).read(ruleTable.notifier).state =
+        RuleTable(rev: 4, rules: rules.skip(1).toList());
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(RuleCard.cardKey(1)), findsNothing);
+  });
+
+  group('Ações', () {
+    testWidgets('Salvar sends SET_ACTION; the status follows what came back',
+        (tester) async {
+      await pump(tester, const Size(1280, 800),
+          tab: SystemConfigScreen.tabActions);
+      // The first of the user's is in the editor.
+      expect(text(tester, ActionsTab.keyStatus), 'Confirmado pela Central');
+      final save = find.byKey(ActionsTab.keySave);
+      expect(tester.widget<ButtonStyleButton>(save).onPressed, isNull);
+      // Evacuation is never offered to a user action.
+      await tap(
+          tester, find.byKey(ActionsTab.soundKey(SafrSoundMode.evacuate)));
+      expect(tester.widget<ButtonStyleButton>(save).onPressed, isNull);
+
+      await tap(tester, find.byKey(ActionsTab.durationKey(300)));
+      expect(text(tester, ActionsTab.keyStatus),
+          'Alterada · ainda não está na Central');
+      await tap(tester, save);
+      expect(link.actions, [srv.copyWith(durationS: 300)]);
+      expect(text(tester, ActionsTab.keyStatus), 'Enviando à Central…');
+      container(tester).read(actionTable.notifier).state =
+          ActionTable(rev: 3, actions: [link.actions.single, beep]);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(text(tester, ActionsTab.keyStatus),
+          startsWith('Confirmado pela Central · '));
+    });
+
+    testWidgets('an action in use cannot be deleted; an unused one can',
+        (tester) async {
+      await pump(tester, const Size(1280, 800),
+          tab: SystemConfigScreen.tabActions);
+      // 16 is named by rule 4.
+      expect(
+          tester
+              .widget<ButtonStyleButton>(find.byKey(ActionsTab.keyDelete))
+              .onPressed,
+          isNull);
+      expect(text(tester, ActionsTab.keyDeleteHint),
+          startsWith('Em uso por 1 regra na Central'));
+      expect(link.deletedActions, isEmpty);
+
+      await tap(tester, find.byKey(ActionsTab.itemKey(17)));
+      expect(find.text('Nenhuma regra ainda.'), findsOneWidget);
+      await tap(tester, find.byKey(ActionsTab.keyDelete));
+      expect(link.deletedActions, [17]);
+      container(tester).read(actionTable.notifier).state =
+          const ActionTable(rev: 3, actions: [srv]);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byKey(ActionsTab.itemKey(17)), findsNothing);
+    });
+
+    testWidgets('Nova ação: the tablet chooses the id (≥ 16); name ≤ 32 bytes',
+        (tester) async {
+      await pump(tester, const Size(1280, 800),
+          tab: SystemConfigScreen.tabActions);
+      await tap(tester, find.byKey(ActionsTab.keyAdd));
+      expect(find.byKey(ActionsTab.itemKey(18)), findsOneWidget);
+      await tester.enterText(find.byKey(ActionsTab.keyName), 'é' * 17);
+      await tester.pump();
+      // 34 bytes: refused by the field; the name stays as it was.
+      await tester.enterText(find.byKey(ActionsTab.keyName), 'Atenção térreo');
+      await tester.pump();
+      await tap(tester, find.byKey(ActionsTab.soundKey(SafrSoundMode.chirp)));
+      await tap(tester, find.byKey(ActionsTab.keySave));
+      expect(link.actions, [
+        const SafrAction(id: 18, mode: 3, durationS: 30, name: 'Atenção térreo')
+      ]);
+      container(tester).read(actionTable.notifier).state =
+          ActionTable(rev: 3, actions: [srv, beep, link.actions.single]);
+      await tester.pump(const Duration(milliseconds: 50));
+    });
+
+    testWidgets('"Testar sem som" blinks every siren; nothing sounds',
+        (tester) async {
+      await pump(tester, const Size(1280, 800),
+          tab: SystemConfigScreen.tabActions);
+      await tap(tester, find.byKey(ActionsTab.keyTest));
+      expect(link.identified, [for (var n = 4; n <= 10; n++) mac(n)]);
+      expect(link.actions, isEmpty);
+      await tester.pump(const Duration(seconds: dryRunSeconds + 1));
+    });
+  });
+}
+
+ProviderContainer container(WidgetTester tester) =>
+    ProviderScope.containerOf(tester.element(find.byType(SystemConfigScreen)));
+
+class _Link extends StateNotifier<SerialLinkStatus>
+    implements SerialLinkNotifier {
+  _Link(super.state);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeDownlink extends SafrDownlink {
+  _FakeDownlink(super.ref);
+
+  final rules = <SafrRule>[];
+  final deletedRules = <int>[];
+  final actions = <SafrAction>[];
+  final deletedActions = <int>[];
+  final identified = <String>[];
+  var answer = const LifecycleResult(true, SafrAckDetail.none);
+
+  @override
+  Future<LifecycleResult> sendSetRule(SafrRule rule) async {
+    rules.add(rule);
+    return answer;
+  }
+
+  @override
+  Future<LifecycleResult> sendDelRule(int ruleId) async {
+    deletedRules.add(ruleId);
+    return answer;
+  }
+
+  @override
+  Future<void> sendGetRules({int page = 0}) async {}
+
+  @override
+  Future<LifecycleResult> sendSetAction(SafrAction action) async {
+    actions.add(action);
+    return answer;
+  }
+
+  @override
+  Future<LifecycleResult> sendDelAction(int actionId) async {
+    deletedActions.add(actionId);
+    return answer;
+  }
+
+  @override
+  Future<void> sendGetActions({int page = 0}) async {}
+
+  @override
+  Future<bool> sendCommand(String dstMac, SafrCommand cmd,
+      {List<int> args = const []}) async {
+    if (cmd == SafrCommand.identify) identified.add(dstMac);
+    return true;
+  }
+}

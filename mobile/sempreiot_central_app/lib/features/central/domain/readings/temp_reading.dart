@@ -171,6 +171,18 @@ String? heatAlarmWords(SafrEventCode code, int? tempTenths) {
   };
 }
 
+/// A siren's alarm (SOUNDER_ON, protocol §14.13 v3.19), in words: the unit
+/// is in alarm because it was told to sound.
+const sounderOnWords = 'Sirene acionada';
+
+/// Why an alarm is held, in words, when its code says so: a heat alarm with
+/// its reading ([heatAlarmWords]) or a siren that was told to sound. Null
+/// for a code that says no more than "em alarme".
+String? alarmCauseWords(SafrEventCode code, int? tempTenths) =>
+    code == SafrEventCode.sounderOn
+        ? sounderOnWords
+        : heatAlarmWords(code, tempTenths);
+
 /// The humidity trouble (SENSOR_WET), in words.
 const sensorWetWords = 'Sensor molhado';
 

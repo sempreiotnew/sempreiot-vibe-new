@@ -129,6 +129,9 @@ final boardSyncProvider =
       await downlink.sendGetDeviceTable();
       // v3.17: and the limit table (§15.3).
       await downlink.sendGetLimits();
+      // v3.18: and the action and rule tables (§14.11, §14.4).
+      await downlink.sendGetActions();
+      await downlink.sendGetRules();
     },
     prune: (listed, before) =>
         ref.read(appDatabaseProvider).pruneUnlistedSilentRows(listed, before),

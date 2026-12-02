@@ -254,6 +254,7 @@ static int64_t  s_outage_from_ms;     /* the last proof before the outage */
 #define PATH_QUIET_MS SIOT_PATH_QUIET_MS /* 10 min; 1 min while SIOT_PATH_BENCH_TIMES (before-production item 11) */
 static int64_t s_last_cmd_ms = -1; /* written in the link rx task, read in the netcore task */
 
+static uint16_t s_caps;           /* CAPS (§7.11 v3.17): added by the features that provide them */
 static bool s_name_announced;     /* the central acknowledged our NAME_ANNOUNCE */
 static uint16_t s_announce_msg_id; /* the copy waiting for that ACK */
 static uint8_t  s_announce_tries;
@@ -408,6 +409,53 @@ void siot_netcore_set_env_hook(siot_netcore_env_hook_t hook, void *ctx)
     s_env_ctx = ctx;
 }
 
+static siot_netcore_limits_hook_t s_limits_hook;
+static void                      *s_limits_hook_ctx;
+
+void siot_netcore_set_limits_hook(siot_netcore_limits_hook_t hook, void *ctx)
+{
+    s_limits_hook = hook;
+    s_limits_hook_ctx = ctx;
+}
+
+static siot_netcore_sounder_hook_t s_sounder_hook;
+static void                       *s_sounder_hook_ctx;
+
+void siot_netcore_set_sounder_hook(siot_netcore_sounder_hook_t hook, void *ctx)
+{
+    s_sounder_hook = hook;
+    s_sounder_hook_ctx = ctx;
+}
+
+/* OUT_STATE (§7.3, v3.18): written by the features' tasks, read by the netcore
+ * task when it builds a HEARTBEAT. */
+static portMUX_TYPE s_out_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t      s_out_state;
+static bool         s_out_beat; /* the sounder bits changed: one HEARTBEAT at once */
+
+void siot_netcore_set_out_state(uint8_t mask, uint8_t bits)
+{
+    portENTER_CRITICAL(&s_out_mux);
+    const uint8_t next = (uint8_t)(((s_out_state & (uint8_t)~mask) | (bits & mask)) & 0x7F); /* bit 7: 0 */
+    if ((next ^ s_out_state) & SAFR_OUT_SOUND_MASK) s_out_beat = true;
+    s_out_state = next;
+    portEXIT_CRITICAL(&s_out_mux);
+}
+
+void siot_netcore_add_caps(uint16_t caps)
+{
+    if (s_lock == NULL) { /* before siot_netcore_start(): nothing was announced yet */
+        s_caps |= caps;
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if ((s_caps | caps) != s_caps) {
+        s_caps |= caps;
+        announce_again_locked(); /* the board learns CAPS from NAME_ANNOUNCE */
+    }
+    xSemaphoreGive(s_lock);
+}
+
 static void env_now(int16_t *temp_x10, uint8_t *humidity, uint8_t *fault_flags)
 {
     *temp_x10 = (int16_t)SAFR_NA_I16;
@@ -472,7 +520,9 @@ void siot_netcore_raise_event(uint8_t evt_type, uint8_t evt_code, uint8_t fault_
     if (s_lock == NULL) return; /* netcore not started (no installation code yet) */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_evt_fault_code = fault_code;
-    const bool critical = evt_type == SAFR_EVT_ALARM || evt_type == SAFR_EVT_TROUBLE;
+    /* v3.17 §15.5: a user limit, raised (ALERT) or cleared (OK), asks for its ACK too. */
+    const bool limit = evt_code >= SAFR_EC_TEMP_HIGH && evt_code <= SAFR_EC_HUM_LOW;
+    const bool critical = evt_type == SAFR_EVT_ALARM || evt_type == SAFR_EVT_TROUBLE || limit;
     /* One frame is tracked for the fast retry: an alarm takes the slot, a
      * trouble only a free one (it still asks for its ACK). */
     emit_event(now_ms(), evt_type, evt_code, critical, evt_type == SAFR_EVT_ALARM || !s_pending_used);
@@ -484,7 +534,7 @@ void siot_netcore_raise_event(uint8_t evt_type, uint8_t evt_code, uint8_t fault_
 
 static void emit_heartbeat(int64_t t)
 {
-    uint8_t p[24]; /* 20 (§7.3) + DL_HEARD (v3.6) + DL_MAP (v3.7) + BOARD_RSSI (v3.11) + HUMIDITY (v3.16) */
+    uint8_t p[SAFR_HB_LEN]; /* 20 (§7.3) + DL_HEARD (v3.6) + DL_MAP (v3.7) + BOARD_RSSI (v3.11) + HUMIDITY (v3.16) + OUT_STATE (v3.18) */
     int16_t temp_x10;
     uint8_t humidity, fault_flags;
     env_now(&temp_x10, &humidity, &fault_flags);
@@ -514,6 +564,12 @@ static void emit_heartbeat(int64_t t)
     /* BOARD_RSSI (v3.11): how this unit hears the board's access point —
      * what its link would be if it were the root. 0x7F = not heard. */
     p[22] = (uint8_t)siot_link_mesh_board_rssi();
+    /* OUT_STATE (v3.18): the active limit warnings and what the sounder is
+     * doing now — the unit's own word, read again by the board (§14.10). */
+    portENTER_CRITICAL(&s_out_mux);
+    p[SAFR_HB_OUT_STATE_OFF] = s_out_state;
+    s_out_beat = false; /* this one says it */
+    portEXIT_CRITICAL(&s_out_mux);
     send_uplink(SAFR_MSG_HEARTBEAT, siot_safr_next_msg_id(), 0, p, sizeof(p));
 }
 
@@ -548,7 +604,7 @@ static void emit_topology(int64_t t)
 static bool emit_name_announce(void)
 {
     const siot_installation_t *code = siot_config_code();
-    uint8_t p[1 + SIOT_NAME_MAX_LEN + 1 + SIOT_ZONE_MAX_LEN + 1 + SAFR_PRODUCT_MAX_LEN];
+    uint8_t p[1 + SIOT_NAME_MAX_LEN + 1 + SIOT_ZONE_MAX_LEN + 1 + SAFR_PRODUCT_MAX_LEN + SAFR_CAPS_LEN];
     const uint8_t name_len = (uint8_t)strnlen(code->name, SIOT_NAME_MAX_LEN);
     const uint8_t zone_len = (uint8_t)strnlen(code->zone, SIOT_ZONE_MAX_LEN);
     size_t off = 0;
@@ -559,6 +615,8 @@ static bool emit_name_announce(void)
     p[off++] = siot_link_mesh_level() == 1 ? SAFR_ROLE_ROOT : SAFR_ROLE_NODE; /* v3.2 ROLE */
     off += siot_safr_put_product(&p[off], siot_board_def_product(), siot_board_def()->hw_rev,
                                  siot_version_string()); /* v3.5: what this unit is and runs */
+    siot_put_u16(&p[off], s_caps); /* v3.17: what it can do */
+    off += SAFR_CAPS_LEN;
     /* F_ACK_REQ: the central ACKs it and the board relays the ACK down; only
      * that ACK (on_ack) makes the unit announced. The local send proved
      * nothing beyond this hop (2026-10-31). */
@@ -746,6 +804,38 @@ static void on_command(const siot_safr_frame_t *f, const uint8_t *raw, size_t ra
     const uint8_t *args = &f->payload[2];
     if (f->payload_len < 2 + alen) return;
     uint8_t status = SAFR_ACK_OK;
+    /* v3.17 §15.4 SET_LIMITS: this unit only, never broadcast; the sensing
+     * feature decides (and answers its repeats with what it decided). */
+    if (cmd == SAFR_CMD_SET_LIMITS) {
+        uint8_t detail = SAFR_ACK_D_NONE;
+        if (siot_mac_is_bcast(f->dst_mac) || !siot_mac_eq(f->dst_mac, siot_identity_get()->mac)) {
+            status = SAFR_ACK_ERROR;
+            detail = SAFR_ACK_D_REFUSED;
+        } else if (s_limits_hook == NULL) {
+            status = SAFR_ACK_ERROR;
+            detail = SAFR_ACK_D_NO_SENSOR;
+        } else {
+            status = s_limits_hook(args, alen, dup, &detail, s_limits_hook_ctx);
+        }
+        if (f->flags & SAFR_F_ACK_REQ) send_ack_detail(f->msg_id, status, detail, f->src_mac);
+        return;
+    }
+    /* v3.18 §14.13 SOUND: this unit only, never broadcast; the sounder feature
+     * decides. A unit without one says so (ERROR / DETAIL 0x09). */
+    if (cmd == SAFR_CMD_SOUND) {
+        uint8_t detail = SAFR_ACK_D_NONE;
+        if (siot_mac_is_bcast(f->dst_mac) || !siot_mac_eq(f->dst_mac, siot_identity_get()->mac)) {
+            status = SAFR_ACK_ERROR;
+            detail = SAFR_ACK_D_REFUSED;
+        } else if (s_sounder_hook == NULL) {
+            status = SAFR_ACK_ERROR;
+            detail = SAFR_ACK_D_NO_SOUNDER;
+        } else {
+            status = s_sounder_hook(cmd, args, alen, dup, &detail, s_sounder_hook_ctx);
+        }
+        if (f->flags & SAFR_F_ACK_REQ) send_ack_detail(f->msg_id, status, detail, f->src_mac);
+        return;
+    }
     /* A feature's command (§13.4 OTA_OFFER): never broadcast, and its hook
      * sees the repeats too — it answers each with what it decided. */
     if (cmd >= SAFR_CMD_OTA_BAUD && cmd <= SAFR_CMD_OTA_CONTROL) {
@@ -813,11 +903,17 @@ static void on_command(const siot_safr_frame_t *f, const uint8_t *raw, size_t ra
             keep_store();
             xSemaphoreGive(s_lock);
             siot_evbus_post(SIOT_EVT_ALARM_CLEARED, NULL, 0);
+            /* RESET stops the sounder too (§14.13) */
+            /* fall through */
+        case SAFR_CMD_SILENCE: /* never clears the latch (§7.1.4) */
+            if (s_sounder_hook) {
+                uint8_t detail = SAFR_ACK_D_NONE;
+                (void)s_sounder_hook(cmd, NULL, 0, false, &detail, s_sounder_hook_ctx);
+            }
             break;
-        case SAFR_CMD_SILENCE:
         case SAFR_CMD_RELAY_SET:
         default:
-            break; /* no sounder / relay in Phase 1 */
+            break; /* no relay yet */
         }
     }
     if (f->flags & SAFR_F_ACK_REQ) send_ack(f->msg_id, status, f->src_mac); /* ACK every time */
@@ -988,6 +1084,9 @@ static void netcore_task(void *arg)
             }
         }
         if (t >= next_hb_ms) { emit_heartbeat(t); next_hb_ms = t + HB_INTERVAL_MS; }
+        /* §7.3 OUT_STATE: the sounder started, changed or stopped — one extra
+         * HEARTBEAT at once; the regular beat keeps its own time. */
+        if (s_out_beat && siot_link_mesh_level() > 0) emit_heartbeat(t);
 
         /* The best path (see PATH_QUIET_MS): may this unit move, and its own
          * advert — up to 2 s apart from one time to the next, so two units

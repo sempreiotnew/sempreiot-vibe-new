@@ -12,6 +12,12 @@
 # interrupt, the deep-sleep wake line) — docs/spec/definition-detector.md, and
 # docs/phases-development/phase5-heat-humidity-sensing-brief.md §11.1.1 for why sensor_int is a
 # setting: on the final PCB the HDC2080 shares GPIO 4 with the smoke sensor, which is not settled.
+# `sounder` (optional, absent = -1): the siren's output, active high (protocol §14.13, v3.18,
+# features/siot_siren). Only the siren products drive it: 0x0201 and, on the bench, the devkit
+# 0x02FF (every bench devkit is a detector AND a siren until the siren PCB exists). No model has
+# one today: the unit keeps the sounder state, reports it in its HEARTBEAT and drives nothing.
+# To see it on a devkit add `sounder: <gpio>` to SIOT-NODE-01 and wire a plain LED there —
+# never one of the status LED's pins (the generator refuses a pin another function uses).
 #
 # code = the 16-bit PRODUCT on the wire (protocol §7.11, reference §2.1): high byte = family
 # (0x01 board, 0x02 node, 0x03 leaf), low byte = the product inside the family (0xFF = the
@@ -70,7 +76,7 @@ boards:
   # Pins below are the devkit's until each PCB's GPIO map exists; the product-
   # specific peripherals (sounder, station button, sensors) are added here when
   # their feature component lands — never in C.
-  - model: SIOT-SIREN-01      # AC siren: node image + sounder driver (features/siot_siren, planned)
+  - model: SIOT-SIREN-01      # AC siren: node image + sounder (features/siot_siren); `sounder` pin: with its PCB
     code: 0x0201
     family: node
     hw_rev: 0

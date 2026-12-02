@@ -16,6 +16,8 @@
 #include "siot_coordinator.h"
 #include "siot_devtab.h"
 #include "siot_labels.h"
+#include "siot_limits.h"
+#include "siot_rules.h"
 #include "siot_evbus.h"
 #include "siot_identity.h"
 #include "siot_link.h"
@@ -81,6 +83,8 @@ void app_main(void)
     ESP_ERROR_CHECK(siot_config_init());                            /* 7 */
     ESP_ERROR_CHECK(siot_devtab_init());                            /* 7b: the device table (lifecycle §3) */
     ESP_ERROR_CHECK(siot_labels_init());                            /* 7c: zones / endereçamentos (spec §14.1) */
+    ESP_ERROR_CHECK(siot_limits_init());                            /* 7d: sensor limits (spec §15) */
+    ESP_ERROR_CHECK(siot_rules_init());                             /* 7e: rules and actions (spec §14) */
 
     if (!has_identity) {
         set_state(SIOT_STATE_SETUP, SIOT_STATE_UNPROVISIONED_FACTORY);

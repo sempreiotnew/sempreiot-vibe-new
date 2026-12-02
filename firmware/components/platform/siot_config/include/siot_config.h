@@ -78,8 +78,10 @@ uint16_t siot_config_dev_seq(void);
  * (spec §6: wraps 0xFFFF → 1, 0 reserved). */
 uint16_t siot_config_dev_seq_next(void);
 
-/* Erases "siot_inst" (code, enrolled, counters). nvs_factory is untouched.
- * The caller reboots. */
+/* Factory reset: erases "siot_inst" (code, enrolled, counters) and every
+ * namespace that holds the site's data — on the board the device table, the
+ * labels, the sensor limits, the rules and the actions; on a unit its own
+ * limits. nvs_factory (the identity) is untouched. The caller reboots. */
 esp_err_t siot_config_factory_reset(void);
 
 #ifdef __cplusplus

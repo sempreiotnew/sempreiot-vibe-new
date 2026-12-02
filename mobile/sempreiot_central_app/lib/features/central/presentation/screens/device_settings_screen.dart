@@ -30,6 +30,8 @@ class DeviceSettingsScreen extends ConsumerStatefulWidget {
 
   final String mac;
 
+  static const keySounding = ValueKey('device-sounding');
+
   @override
   ConsumerState<DeviceSettingsScreen> createState() =>
       _DeviceSettingsScreenState();
@@ -257,6 +259,13 @@ class _DeviceSettingsScreenState extends ConsumerState<DeviceSettingsScreen> {
           const SizedBox(height: 24),
           DeviceTempSection(node: node),
         ],
+        // Its sounder, by the unit's own word (HEARTBEAT OUT_STATE,
+        // protocol §7.3) — never from a rule the tablet thinks fired.
+        if (SounderPill.of(node, key: DeviceSettingsScreen.keySounding)
+            case final pill?) ...[
+          const SizedBox(height: 16),
+          Align(alignment: Alignment.centerLeft, child: pill),
+        ],
         const SizedBox(height: 24),
         const InfoSectionHeader('ESTADO'),
         const SizedBox(height: 10),
@@ -278,10 +287,11 @@ class _DeviceSettingsScreenState extends ConsumerState<DeviceSettingsScreen> {
             _Fact(
               icon: Icons.local_fire_department_rounded,
               label: 'Alarme retido',
-              // A heat alarm says why, with the reading that fired it.
+              // A heat alarm says why, with the reading that fired it; a
+              // siren's says it was told to sound.
               value: [
                 if (node.alarmCode != null)
-                  heatAlarmWords(node.alarmCode!, node.alarmTempTenths),
+                  alarmCauseWords(node.alarmCode!, node.alarmTempTenths),
                 node.alarmLatchedAt != null
                     ? 'desde ${relativeTime(node.alarmLatchedAt!)}'
                     : 'sim',

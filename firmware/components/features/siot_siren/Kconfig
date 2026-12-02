@@ -1,0 +1,16 @@
+menu "SempreIoT sounder (siot_siren)"
+
+    config SIOT_FEATURE_SIREN
+        bool "The sounder on this unit (protocol section 14.13)"
+        default n
+        help
+            Obeys SOUND, SILENCE and RESET, reports what the sounder is doing
+            in the unit's HEARTBEAT (OUT_STATE) and announces CAPS SOUNDER.
+            Active only when the unit's product is a siren (0x0201) or the
+            bench devkit (0x02FF); every other product answers SOUND with
+            ERROR / DETAIL 0x09 as before. The output is the product's
+            `sounder` pin in tools/pinmap/pinmap.yaml; a product with none
+            keeps the state and drives nothing. Never the status LED.
+            Node image only: a battery unit has no sounder.
+
+endmenu

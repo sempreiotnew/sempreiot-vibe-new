@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "esp_check.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -16,7 +17,9 @@
 #include "siot_evbus.h"
 #include "siot_identity.h"
 #include "siot_labels.h"
+#include "siot_limits.h"
 #include "siot_link.h"
+#include "siot_rules.h"
 #include "siot_safr.h"
 #include "siot_survey.h"
 #include "siot_util.h"
@@ -294,17 +297,41 @@ void siot_coordinator_set_ota_uplink_sink(siot_coordinator_ota_cb_t cb, void *ct
     s_ota_up_ctx = ctx;
 }
 
-uint16_t siot_coordinator_command_unit(const uint8_t mac[6], uint8_t cmd, const uint8_t *args, size_t alen)
+uint16_t coord_command_unit_id(const uint8_t mac[6], uint8_t cmd, const uint8_t *args, size_t alen, uint16_t msg_id)
 {
     uint8_t p[SAFR_MAX_PAYLOAD];
     if (alen > SAFR_MAX_PAYLOAD - 2) return 0;
     p[0] = cmd;
     p[1] = (uint8_t)alen;
     if (alen) memcpy(&p[2], args, alen);
-    const uint16_t id = siot_safr_next_msg_id();
+    const uint16_t id = msg_id ? msg_id : siot_safr_next_msg_id();
     siot_safr_set_level(0);
     siot_safr_send(mac, SAFR_MSG_COMMAND, id, SAFR_F_ACK_REQ, p, 2 + alen);
     return id;
+}
+
+uint16_t siot_coordinator_command_unit(const uint8_t mac[6], uint8_t cmd, const uint8_t *args, size_t alen)
+{
+    return coord_command_unit_id(mac, cmd, args, alen, 0);
+}
+
+/* The device table as the cause-and-effect engine sees it (coord_fx.h). */
+size_t coord_units_view(coord_fx_unit_t *out, size_t max, int64_t t)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY); /* s_snap is shared */
+    size_t n = siot_devtab_snapshot(s_snap, SIOT_DEVTAB_CAP, t);
+    if (n > max) n = max;
+    for (size_t i = 0; i < n; i++) {
+        const siot_devtab_entry_t *e = &s_snap[i];
+        memcpy(out[i].mac, e->mac, 6);
+        out[i].zone_id = e->zone_id;
+        out[i].flags = (uint8_t)((coord_fx_has_sounder(e->caps, e->product) ? COORD_FX_U_SOUNDER : 0) |
+                                 (e->role != SAFR_ROLE_LEAF ? COORD_FX_U_MAINS : 0) |
+                                 (e->state == SIOT_DEV_ONLINE ? COORD_FX_U_ONLINE : 0) |
+                                 (e->state == SIOT_DEV_RETIRED ? COORD_FX_U_RETIRED : 0));
+    }
+    xSemaphoreGive(s_lock);
+    return n;
 }
 
 void siot_coordinator_ack_unit(const uint8_t mac[6], uint16_t acked_msg_id, uint8_t status, uint8_t detail)
@@ -392,8 +419,9 @@ static void send_board_announce(const uint8_t dst[6])
 
 /* The layout the tablet on the link understands: set by its last
  * GET_DEVICE_TABLE (format byte: 0 = v3.2 entries, 1 = + product (v3.5),
- * 2 = + label ids and link (v3.8)) and used for the unsolicited push too.
- * A pre-v3.5 tablet never sends the byte and keeps getting the v3.2 entries. */
+ * 2 = + label ids and link (v3.8), 3 = + CAPS (v3.17)) and used for the
+ * unsolicited push too. A pre-v3.5 tablet never sends the byte and keeps
+ * getting the v3.2 entries. */
 static uint8_t s_dt_format;
 
 static void send_device_table(uint8_t page, const uint8_t dst[6], int64_t t)
@@ -415,6 +443,67 @@ static void send_device_table(uint8_t page, const uint8_t dst[6], int64_t t)
         if (plen) send_to_tablet(SAFR_MSG_DEVICE_TABLE, dst, 0, p, plen);
     }
     xSemaphoreGive(s_lock);
+}
+
+/* The DEVICE_TABLE pages that hold these units, each page once, unasked
+ * (spec §15.4: PENDING_LIMITS changed — "enviando aos detectores" /
+ * "confirmado pelo detector" on the tablet). */
+static void push_device_table_pages(const uint8_t (*macs)[6], size_t n_macs, int64_t t)
+{
+    if (n_macs == 0) return;
+    uint8_t want[32] = {0}; /* one bit per page number */
+    uint8_t p[SAFR_MAX_PAYLOAD];
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const uint8_t fmt = s_dt_format;
+    const size_t n = siot_devtab_snapshot(s_snap, SIOT_DEVTAB_CAP, t);
+    for (size_t k = 0; k < n_macs; k++) {
+        for (size_t i = 0; i < n; i++) {
+            if (!siot_mac_eq(s_snap[i].mac, macs[k])) continue;
+            const uint8_t pg = coord_devtable_page_of(s_snap, n, fmt, i);
+            if (pg) want[pg >> 3] |= (uint8_t)(1u << (pg & 7));
+            break;
+        }
+    }
+    for (unsigned pg = 1; pg <= 255; pg++) {
+        if (!(want[pg >> 3] & (1u << (pg & 7)))) continue;
+        const size_t plen = coord_devtable_encode_page(s_snap, n, t, (uint8_t)pg, fmt, NULL, p);
+        if (plen) send_to_tablet(SAFR_MSG_DEVICE_TABLE, SAFR_BCAST_MAC, 0, p, plen);
+    }
+    xSemaphoreGive(s_lock);
+}
+
+static void push_device_table_page_of(const uint8_t mac[6], int64_t t)
+{
+    uint8_t one[1][6];
+    memcpy(one[0], mac, 6);
+    push_device_table_pages((const uint8_t (*)[6])one, 1, t);
+}
+
+/* SET_LIMIT / DEL_LIMIT (spec §15.4): every unit whose effective limits the
+ * entry decides — the unit itself, or the units of the zone that have no entry
+ * of their own — is sent SET_LIMITS (or marked to be), and the DEVICE_TABLE
+ * pages of the units whose PENDING_LIMITS changed go to the tablet. `also`
+ * (may be NULL) = a unit whose page goes too (an entry just created). Runs in
+ * the serial rx task (serialised by s_rx_lock): the static list is safe. */
+static uint8_t s_affected[SIOT_DEVTAB_CAP][6];
+
+static void limits_follow_up(uint8_t scope, const uint8_t ref[SAFR_LIMIT_REF_LEN], const uint8_t *also, int64_t t)
+{
+    size_t n = 0;
+    if (scope == SAFR_LIMIT_SCOPE_UNIT) {
+        memcpy(s_affected[n++], ref, 6);
+    } else {
+        n = siot_devtab_macs_in_zone(siot_safr_limit_ref_zone(ref), s_affected, SIOT_DEVTAB_CAP);
+    }
+    size_t changed = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (scope == SAFR_LIMIT_SCOPE_ZONE && siot_limits_has_unit(s_affected[i])) continue; /* its own entry wins */
+        if (coord_limits_refresh(s_affected[i], t) || (also && siot_mac_eq(also, s_affected[i]))) {
+            if (changed != i) memcpy(s_affected[changed], s_affected[i], 6);
+            changed++;
+        }
+    }
+    push_device_table_pages((const uint8_t (*)[6])s_affected, changed, t);
 }
 
 /* LABEL_TABLE (spec §14.2): the pages of one kind (`page` 0 = all), or of
@@ -482,10 +571,22 @@ static void adopt_name_announce(const siot_safr_frame_t *f, uint8_t role)
         uint16_t product;
         uint8_t hw_rev;
         char fw[SAFR_FW_MAX_LEN + 1];
-        if (siot_safr_get_product(&f->payload[ext], f->payload_len - ext, &product, &hw_rev, fw)) {
+        const size_t used = siot_safr_get_product(&f->payload[ext], f->payload_len - ext, &product, &hw_rev, fw);
+        if (used) {
             siot_devtab_set_product(f->src_mac, product, hw_rev, fw);
+            /* v3.17: CAPS after FW, read only when both bytes are there. */
+            const size_t caps_off = ext + used;
+            if (caps_off + SAFR_CAPS_LEN <= f->payload_len) {
+                siot_devtab_set_caps(f->src_mac, siot_get_u16(&f->payload[caps_off]));
+            }
         }
     }
+
+    /* v3.17 §15.4: every NAME_ANNOUNCE (a mains unit's boot, a battery unit's
+     * bind) gets the unit its limits again — it repairs a replaced or
+     * reflashed unit. Only a unit with a sensor (CAPS). */
+    const int64_t t = now_ms();
+    if (coord_limits_refresh(f->src_mac, t)) push_device_table_page_of(f->src_mac, t);
 }
 
 static void handle_uplink(const siot_safr_frame_t *f, const uint8_t *raw, size_t raw_len, bool dup)
@@ -528,6 +629,20 @@ static void handle_uplink(const siot_safr_frame_t *f, const uint8_t *raw, size_t
         s_ota_up_cb(f, dup, s_ota_up_ctx); /* the rollout (§13.4) */
     }
     if (!dup) push_pending(f->src_mac, flags, t);
+    if (!dup) {
+        /* v3.17 §15.4: the unit's ACK of its SET_LIMITS clears PENDING_LIMITS;
+         * while it is set, any frame of the unit sends them again (≤ 1/min). */
+        bool limits_changed = false;
+        if (f->msg_type == SAFR_MSG_ACK && f->payload_len >= 4) {
+            limits_changed = coord_limits_on_ack(f->src_mac, siot_get_u16(&f->payload[0]), f->payload[2],
+                                                 f->payload[3], t);
+        }
+        if (!limits_changed && (flags & SIOT_DEV_F_PENDING_LIMITS)) limits_changed = coord_limits_heard(f->src_mac, t);
+        if (limits_changed) push_device_table_page_of(f->src_mac, t);
+        /* v3.18 §14.6: after latching and journaling, the rules — queued for
+         * the coordinator's task, never judged in this rx path. */
+        coord_rules_on_uplink(f, t);
+    }
 }
 
 /* ---- downlink (tablet → board / mesh) -------------------------------------- */
@@ -586,10 +701,10 @@ static bool handle_lifecycle_command(const siot_safr_frame_t *f, const uint8_t *
         return true;
 
     case SAFR_CMD_GET_DEVICE_TABLE:
-        s_dt_format = alen >= 2 && a[1] <= 2 ? a[1] : 0; /* format byte; absent = v3.2 entries */
+        s_dt_format = alen >= 2 && a[1] <= 3 ? a[1] : 0; /* format byte; absent = v3.2 entries */
         send_device_table(alen >= 1 ? a[0] : 0, f->src_mac, t);
         if (s_dt_format >= 1) send_board_announce(f->src_mac); /* a v3.5 tablet: and this is me */
-        if (s_dt_format == 2) send_label_table(0, 0, f->src_mac);  /* v3.8: the names behind the ids */
+        if (s_dt_format >= 2) send_label_table(0, 0, f->src_mac);  /* v3.8: the names behind the ids */
         return true;
 
     case SAFR_CMD_SET_DEVICE: {
@@ -624,9 +739,17 @@ static bool handle_lifecycle_command(const siot_safr_frame_t *f, const uint8_t *
             send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_UNKNOWN_ID, f->src_mac);
             return true;
         }
+        siot_devtab_entry_t before;
+        const uint16_t zone_before = siot_devtab_get(mac, t, &before) ? before.zone_id : SAFR_LABEL_ID_NONE;
         const esp_err_t err = dup ? ESP_OK : siot_devtab_set_ids(mac, zone_id, address_id);
         ESP_LOGI(TAG, "SET_DEVICE_IDS %s -> zone %u, address %u", siot_mac_to_str(mac, mac_s), zone_id, address_id);
         send_ack(f->msg_id, err == ESP_OK ? SAFR_ACK_OK : SAFR_ACK_ERROR, detail_for(err), f->src_mac);
+        /* v3.17 §15.4: a new zone is new effective limits, unless the unit
+         * has an entry of its own. */
+        if (err == ESP_OK && !dup && zone_before != zone_id && !siot_limits_has_unit(mac) &&
+            coord_limits_refresh(mac, t)) {
+            push_device_table_page_of(mac, t);
+        }
         return true;
     }
 
@@ -653,12 +776,23 @@ static bool handle_lifecycle_command(const siot_safr_frame_t *f, const uint8_t *
             send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_BAD_ARGS, f->src_mac);
             return true;
         }
-        if (siot_devtab_uses_label(kind, id)) {
+        if (siot_devtab_uses_label(kind, id) ||
+            (kind == SAFR_LABEL_ZONE && (siot_limits_zone_used(id) || siot_rules_zone_used(id)))) {
             send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_IN_USE, f->src_mac);
             return true;
         }
         const esp_err_t err = dup ? ESP_OK : siot_labels_del(kind, id);
-        ESP_LOGI(TAG, "DEL_LABEL kind %u id %u: %s", kind, id, esp_err_to_name(err));
+        /* The removed units that still carried it carry none from now on. */
+        const size_t cleared = (err == ESP_OK && !dup) ? siot_devtab_clear_label(kind, id) : 0;
+        if (err == ESP_OK && !dup && kind == SAFR_LABEL_ZONE) {
+            /* Its limit entry, if one was left, had both pairs off (or the
+             * delete was refused above): it goes with the zone. */
+            uint8_t zref[SAFR_LIMIT_REF_LEN];
+            siot_safr_limit_zone_ref(zref, id);
+            if (siot_limits_del(SAFR_LIMIT_SCOPE_ZONE, zref) == ESP_OK) coord_limits_send_table(0, f->src_mac);
+        }
+        ESP_LOGI(TAG, "DEL_LABEL kind %u id %u: %s (%u removed unit%s let go of it)", kind, id, esp_err_to_name(err),
+                 (unsigned)cleared, cleared == 1 ? "" : "s");
         send_ack(f->msg_id, err == ESP_OK ? SAFR_ACK_OK : SAFR_ACK_ERROR,
                  err == ESP_ERR_NOT_FOUND ? SAFR_ACK_D_UNKNOWN_ID : detail_for(err), f->src_mac);
         if (err == ESP_OK) send_label_table(kind, 0, f->src_mac);
@@ -672,6 +806,77 @@ static bool handle_lifecycle_command(const siot_safr_frame_t *f, const uint8_t *
         }
         send_label_table(alen >= 1 ? a[0] : 0, alen >= 2 ? a[1] : 0, f->src_mac);
         return true;
+
+    case SAFR_CMD_SET_LIMIT: { /* v3.17 §15.3: board-only, never relayed */
+        siot_safr_limit_t l;
+        if (!siot_safr_set_limit_decode(a, alen, &l)) {
+            send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_BAD_ARGS, f->src_mac);
+            return true;
+        }
+        if (l.scope == SAFR_LIMIT_SCOPE_UNIT && (siot_mac_is_bcast(l.ref) || siot_mac_eq(l.ref, board_mac))) {
+            send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_REFUSED, f->src_mac);
+            return true;
+        }
+        if (l.scope == SAFR_LIMIT_SCOPE_ZONE && !siot_labels_exists(SAFR_LABEL_ZONE, siot_safr_limit_ref_zone(l.ref))) {
+            send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_UNKNOWN_ID, f->src_mac);
+            return true;
+        }
+        esp_err_t err = ESP_OK;
+        bool created = false;
+        if (!dup) {
+            if (l.scope == SAFR_LIMIT_SCOPE_UNIT) { /* unknown unit: a new `expected` entry, as SET_DEVICE */
+                siot_devtab_entry_t e;
+                created = !siot_devtab_get(l.ref, t, &e);
+                if (created) err = siot_devtab_hint(l.ref, "");
+            }
+            if (err == ESP_OK) err = siot_limits_set(&l, NULL);
+        }
+        ESP_LOGI(TAG, "SET_LIMIT scope %u %s flags 0x%02X: %s", l.scope,
+                 l.scope == SAFR_LIMIT_SCOPE_UNIT ? siot_mac_to_str(l.ref, mac_s) : "zone", l.v.flags,
+                 esp_err_to_name(err));
+        send_ack(f->msg_id, err == ESP_OK ? SAFR_ACK_OK : SAFR_ACK_ERROR,
+                 err == ESP_ERR_NO_MEM        ? SAFR_ACK_D_TABLE_FULL
+                 : err == ESP_ERR_INVALID_ARG ? SAFR_ACK_D_BAD_ARGS
+                                              : detail_for(err),
+                 f->src_mac);
+        if (err == ESP_OK) coord_limits_send_table(0, f->src_mac); /* every page: the table as the board holds it */
+        if (err == ESP_OK && !dup) limits_follow_up(l.scope, l.ref, created ? l.ref : NULL, t);
+        return true;
+    }
+
+    case SAFR_CMD_DEL_LIMIT: { /* v3.17: board-only; the unit then follows its zone again */
+        uint8_t scope;
+        uint8_t ref[SAFR_LIMIT_REF_LEN];
+        if (!siot_safr_del_limit_decode(a, alen, &scope, ref)) {
+            send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_BAD_ARGS, f->src_mac);
+            return true;
+        }
+        const esp_err_t err = dup ? ESP_OK : siot_limits_del(scope, ref);
+        ESP_LOGI(TAG, "DEL_LIMIT scope %u %s: %s", scope,
+                 scope == SAFR_LIMIT_SCOPE_UNIT ? siot_mac_to_str(ref, mac_s) : "zone", esp_err_to_name(err));
+        send_ack(f->msg_id, err == ESP_OK ? SAFR_ACK_OK : SAFR_ACK_ERROR,
+                 err == ESP_ERR_NOT_FOUND ? SAFR_ACK_D_UNKNOWN_ID : detail_for(err), f->src_mac);
+        if (err == ESP_OK) coord_limits_send_table(0, f->src_mac);
+        if (err == ESP_OK && !dup) limits_follow_up(scope, ref, NULL, t);
+        return true;
+    }
+
+    case SAFR_CMD_SET_LIMITS: /* v3.17 §15.4: only the board originates it, from its table */
+        ESP_LOGW(TAG, "SET_LIMITS from the tablet refused: limits go through SET_LIMIT (§15.3)");
+        send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_REFUSED, f->src_mac);
+        return true;
+
+    case SAFR_CMD_GET_LIMITS: /* v3.17: board-only; the reply is the confirmation */
+        coord_limits_send_table(alen >= 1 ? a[0] : 0, f->src_mac);
+        return true;
+
+    case SAFR_CMD_SET_RULE: /* v3.18 §14: board-only, never relayed (coord_rules.c) */
+    case SAFR_CMD_DEL_RULE:
+    case SAFR_CMD_GET_RULES:
+    case SAFR_CMD_SET_ACTION:
+    case SAFR_CMD_DEL_ACTION:
+    case SAFR_CMD_GET_ACTIONS:
+        return coord_rules_command(f, cmd, a, alen, dup);
 
     case SAFR_CMD_RETIRE_DEVICE:
     case SAFR_CMD_UNRETIRE_DEVICE:
@@ -806,6 +1011,17 @@ static void handle_downlink(const siot_safr_frame_t *f, const uint8_t *raw, size
             }
             siot_link_mesh_board_designate_root(f->dst_mac);
         }
+        if (f->payload_len >= 1 && f->payload[0] == SAFR_CMD_SOUND && siot_mac_is_bcast(f->dst_mac)) {
+            /* Spec §7.6 v3.18: SOUND is for ONE unit, never broadcast. */
+            send_ack(f->msg_id, SAFR_ACK_ERROR, SAFR_ACK_D_REFUSED, f->src_mac);
+            return;
+        }
+        if (!dup && f->payload_len >= 1 && (f->payload[0] == SAFR_CMD_SILENCE || f->payload[0] == SAFR_CMD_RESET)) {
+            /* Spec §14.6: SILENCE / RESET passing through the board end what it
+             * holds for the units they address (broadcast = all). Relayed below
+             * as always; the units stop by themselves. */
+            coord_rules_on_quiet(f->dst_mac, f->payload[0] == SAFR_CMD_RESET);
+        }
         if (f->payload_len >= 1 && f->payload[0] == SAFR_CMD_LINK_CHECK) {
             /* Spec §9.3: supervision of the tablet → board direction — the
              * board is the "root" that answers it. Not relayed: every node
@@ -817,6 +1033,10 @@ static void handle_downlink(const siot_safr_frame_t *f, const uint8_t *raw, size
         }
         /* fall through */
     case SAFR_MSG_TIME_SYNC:
+        if (f->msg_type == SAFR_MSG_TIME_SYNC && !dup && f->payload_len >= 5) {
+            /* Spec §7.7 / §14.6: the board's local time for the TIME conditions. */
+            coord_rules_on_time_sync(siot_get_u32(&f->payload[0]), (int8_t)f->payload[4]);
+        }
         send_ack(f->msg_id, SAFR_ACK_OK, SAFR_ACK_D_NONE, f->src_mac); /* board ACKs every time */
         /* Relayed every time, the duplicates too (spec §9.1, v3.6): a
          * duplicate is the tablet's retransmission (same MSG_ID, fresh
@@ -967,7 +1187,8 @@ static void coordinator_task(void *arg)
         const int64_t t = now_ms();
         if (t >= next_hb_ms) { emit_heartbeat(); next_hb_ms = t + HEARTBEAT_INTERVAL_MS; }
         if (t >= next_topo_ms) { emit_topology(t); next_topo_ms = t + TOPOLOGY_INTERVAL_MS; }
-        vTaskDelay(pdMS_TO_TICKS(STEP_MS));
+        coord_rules_run(now_ms());   /* cause and effect (spec §14.6, coord_rules.c) */
+        coord_rules_wait(STEP_MS);   /* up to one step; at once when a link's rx task queued something */
     }
 }
 
@@ -977,6 +1198,7 @@ esp_err_t siot_coordinator_start(void)
     if (s_lock == NULL) s_lock = xSemaphoreCreateMutex();
     if (s_rx_lock == NULL) s_rx_lock = xSemaphoreCreateMutex();
     if (s_tx_mesh_lock == NULL) s_tx_mesh_lock = xSemaphoreCreateMutex();
+    ESP_RETURN_ON_ERROR(coord_rules_init(), TAG, "cause-and-effect engine");
     ESP_LOGI(TAG, "device table: %u entr%s (cap %d)", (unsigned)siot_devtab_count(),
              siot_devtab_count() == 1 ? "y" : "ies", SIOT_DEVTAB_CAP);
 
@@ -1005,7 +1227,7 @@ esp_err_t siot_coordinator_start(void)
     err = siot_link_start(SIOT_LINK_MESH);
     if (err != ESP_OK) return err;
 
-    if (xTaskCreatePinnedToCore(coordinator_task, "coordinator", 4096, NULL, 14, NULL, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(coordinator_task, "coordinator", 6144, NULL, 14, NULL, 0) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     const siot_evt_state_t ev = {.prev = SIOT_STATE_SETUP, .next = SIOT_STATE_ONLINE};

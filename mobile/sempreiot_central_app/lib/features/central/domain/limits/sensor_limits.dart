@@ -159,6 +159,10 @@ enum LimitSavePhase {
   /// The board never answered.
   noAnswer,
 
+  /// The board took it (ACK) and its table never came back, asked again
+  /// three times: nothing is shown as confirmed, Salvar is free again.
+  noTable,
+
   /// The table that came back holds it; the units are taking it.
   units,
 
@@ -194,7 +198,9 @@ class LimitSaveStatus {
   bool get pending =>
       phase == LimitSavePhase.sending || phase == LimitSavePhase.units;
   bool get failed =>
-      phase == LimitSavePhase.refused || phase == LimitSavePhase.noAnswer;
+      phase == LimitSavePhase.refused ||
+      phase == LimitSavePhase.noAnswer ||
+      phase == LimitSavePhase.noTable;
 
   /// The status line.
   String text({bool deleting = false}) {
@@ -211,6 +217,9 @@ class LimitSaveStatus {
         'A Central recusou${refusal == null ? '' : ': $refusal'}.',
       LimitSavePhase.noAnswer =>
         'A Central não respondeu. Verifique o cabo USB e tente de novo.',
+      LimitSavePhase.noTable =>
+        'A Central aceitou, mas não devolveu a tabela para conferir. '
+            'Toque em Salvar de novo.',
       LimitSavePhase.units => 'Confirmado pela Central · enviando aos '
           'detectores ($unitsDone de $unitsTotal)'
           '${batteryWaiting ? ' · bateria recebe ao acordar, até 60 s' : ''}',

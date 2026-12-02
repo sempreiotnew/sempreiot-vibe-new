@@ -5,11 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
+import '../../application/cause_rules_provider.dart';
 import '../../application/credentials_admin_provider.dart';
 import '../../application/device_labels_provider.dart';
 import '../../application/safr_downlink_provider.dart';
+import '../../application/sensor_limits_provider.dart';
 import '../../application/serial_link_provider.dart';
 import '../../application/topology_provider.dart';
+import '../../domain/labels/zone_in_use.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import '../widgets/device_avatar.dart';
 import '../widgets/editor_gate.dart';
@@ -118,6 +121,9 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
     final linkUp = ref.watch(serialLinkProvider) == SerialLinkStatus.connected;
     final counts = <int, int>{};
     for (final n in nodes) {
+      // A removed unit holds no label in place: the Central lets it go when
+      // the label is deleted (it is still listed under it, to be unticked).
+      if (n.retired) continue;
       final id = kind == SafrLabelKind.zone ? n.zoneId : n.addressId;
       if (id != null && id != 0) counts[id] = (counts[id] ?? 0) + 1;
     }
@@ -237,9 +243,17 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
                           kind: kind,
                           label: labels[i],
                           labels: labels,
+                          // A removed unit is offered only where it still
+                          // is: what the Central holds is what is shown.
                           nodes: [
                             for (final n in nodes)
-                              if (n.layer != 0 && !n.retired) n
+                              if (n.layer != 0 &&
+                                  (!n.retired ||
+                                      (kind == SafrLabelKind.zone
+                                              ? n.zoneId
+                                              : n.addressId) ==
+                                          labels[i].id))
+                                n
                           ],
                           moving: _moving,
                           enabled: linkUp,
@@ -382,12 +396,44 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
       'label_delete',
       {'kind': kind.name, 'id': label.id, 'name': label.name, 'ok': r.ok},
     );
+    if (r.ok) {
+      // The removed units that still carried it carry none from now on, as
+      // on the Central.
+      final db = ref.read(appDatabaseProvider);
+      if (kind == SafrLabelKind.zone) {
+        await (db.update(db.meshDevices)
+              ..where((t) => t.zoneId.equals(label.id)))
+            .write(const MeshDevicesCompanion(zoneId: Value(0)));
+      } else {
+        await (db.update(db.meshDevices)
+              ..where((t) => t.addressId.equals(label.id)))
+            .write(const MeshDevicesCompanion(addressId: Value(0)));
+      }
+    }
     if (!mounted) return;
     setState(() {
       _busy = false;
       if (r.ok) _inline = null;
     });
-    _show(r.ok ? 'Confirmado pela Central.' : _centralWords(r.message), r.ok);
+    _show(r.ok ? 'Confirmado pela Central.' : _refusal(label, r), r.ok);
+  }
+
+  /// Why the Central said no. "In use" is one code for three reasons on a
+  /// zone: the tablet holds the same tables and says which.
+  String _refusal(SafrLabel label, LifecycleResult r) {
+    if (kind != SafrLabelKind.zone || r.detail != SafrAckDetail.inUse) {
+      return _centralWords(r.message);
+    }
+    return zoneInUseWords(
+      zoneId: label.id,
+      zoneName: label.name,
+      limits: ref.read(limitTableProvider),
+      rules: ref.read(ruleTableProvider),
+      unitsShown: ref
+          .read(topologyProvider)
+          .where((n) => !n.retired && n.zoneId == label.id)
+          .length,
+    );
   }
 }
 
@@ -648,7 +694,8 @@ class _AssignList extends StatelessWidget {
               node: n,
               inLabel: _idOf(n) == label.id,
               note: switch (_idOf(n)) {
-                final id when id == label.id => null,
+                // still here on the Central, though removed: untick to let go
+                final id when id == label.id => n.retired ? 'removido' : null,
                 0 =>
                   kind == SafrLabelKind.zone ? 'sem zona' : 'sem endereçamento',
                 final id =>

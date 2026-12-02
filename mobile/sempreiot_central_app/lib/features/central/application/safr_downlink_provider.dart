@@ -136,6 +136,11 @@ class SafrDownlink {
     // format-3 request also brings the label tables (§7.12), so the zones
     // are known when the limits arrive. An older board stays silent.
     await sendGetLimits();
+    // v3.18 (§14.11, §14.4): the user actions, then the rules that name
+    // them. A board that does not know them stays silent, and the tabs say
+    // the Central needs the new firmware.
+    await sendGetActions();
+    await sendGetRules();
     // Whoever asks the board something once the link is up does it now:
     // the rollout controller sends GET_ROLLOUT (§13.6).
     if (!_disposed) _ref.read(linkUpSequenceProvider.notifier).state++;
@@ -166,6 +171,30 @@ class SafrDownlink {
       payload: SafrCommandPayload.build(
           cmd: SafrCommand.getLimits,
           args: SafrGetLimitsArgs.build(page: page)),
+      dstMac: safrBroadcastMacBytes,
+    );
+    await _write(frame);
+  }
+
+  /// v3.18 (spec §14.4, §7.6 0x25): asks the board for its rule table; the
+  /// pages come back as RULE_TABLE frames routed by ingest. No ACK.
+  Future<void> sendGetRules({int page = 0}) async {
+    final frame = _encoder.encode(
+      msgType: SafrMsgType.command,
+      payload: SafrCommandPayload.build(
+          cmd: SafrCommand.getRules, args: SafrGetPageArgs.build(page: page)),
+      dstMac: safrBroadcastMacBytes,
+    );
+    await _write(frame);
+  }
+
+  /// v3.18 (spec §14.11, §7.6 0x2C): asks the board for its user actions;
+  /// the pages come back as ACTION_TABLE frames. No ACK.
+  Future<void> sendGetActions({int page = 0}) async {
+    final frame = _encoder.encode(
+      msgType: SafrMsgType.command,
+      payload: SafrCommandPayload.build(
+          cmd: SafrCommand.getActions, args: SafrGetPageArgs.build(page: page)),
       dstMac: safrBroadcastMacBytes,
     );
     await _write(frame);
@@ -259,6 +288,42 @@ class SafrDownlink {
         dstMac: safrBroadcastMacBytes,
         description: 'apagar limites próprios',
         targetMac: mac,
+      );
+
+  // ── v3.18 rules and actions (spec §14.3, §14.11) — board-only ─────
+
+  /// Create or replace a rule. The board ACKs and answers with every
+  /// RULE_TABLE page — the confirmation.
+  Future<LifecycleResult> sendSetRule(SafrRule rule) => _lifecycle(
+        cmd: SafrCommand.setRule,
+        args: SafrSetRuleArgs.build(rule),
+        dstMac: safrBroadcastMacBytes,
+        description: 'regra de causa e efeito',
+      );
+
+  /// Delete a rule; the same RULE_TABLE follow-up.
+  Future<LifecycleResult> sendDelRule(int ruleId) => _lifecycle(
+        cmd: SafrCommand.delRule,
+        args: SafrIdArgs.build(ruleId),
+        dstMac: safrBroadcastMacBytes,
+        description: 'apagar regra',
+      );
+
+  /// Create or replace a user action; answered with every ACTION_TABLE
+  /// page.
+  Future<LifecycleResult> sendSetAction(SafrAction action) => _lifecycle(
+        cmd: SafrCommand.setAction,
+        args: SafrSetActionArgs.build(action),
+        dstMac: safrBroadcastMacBytes,
+        description: 'ação "${action.name}"',
+      );
+
+  /// Delete a user action; refused (`inUse`) while a rule names it.
+  Future<LifecycleResult> sendDelAction(int actionId) => _lifecycle(
+        cmd: SafrCommand.delAction,
+        args: SafrIdArgs.build(actionId),
+        dstMac: safrBroadcastMacBytes,
+        description: 'apagar ação',
       );
 
   Future<LifecycleResult> sendRetireDevice(String mac) => _lifecycle(

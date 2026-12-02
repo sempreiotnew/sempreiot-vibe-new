@@ -65,9 +65,44 @@ typedef void (*siot_netcore_env_hook_t)(int16_t *temp_x10, uint8_t *humidity, ui
 void siot_netcore_set_env_hook(siot_netcore_env_hook_t hook, void *ctx);
 
 /* An EVENT of this unit's own. ALARM latches and is re-announced every 60 s
- * until RESET, like every alarm; ALARM and TROUBLE ask for the central's ACK.
+ * until RESET, like every alarm; ALARM, TROUBLE and the user's limits (v3.17
+ * §15.5, raised or cleared) ask for the central's ACK.
  * Never call it from the env hook. */
 void siot_netcore_raise_event(uint8_t evt_type, uint8_t evt_code, uint8_t fault_code);
+
+/* What this unit can do (CAPS, protocol §7.11 v3.17), added by the feature that
+ * provides it (siot_sensing: TEMPERATURE | HUMIDITY once its sensor answers).
+ * NAME_ANNOUNCE carries the sum; a new bit after the unit announced makes it
+ * announce again. Safe before siot_netcore_start(). */
+void siot_netcore_add_caps(uint16_t caps);
+
+/* SET_LIMITS (protocol §15.4, v3.17) addressed to this unit — netcore has
+ * already refused a broadcast or another unit's MAC. Returns SAFR_ACK_OK /
+ * _ERROR and the ACK's DETAIL; called again with `dup` for a retransmission
+ * (answer what was decided). Runs in the link's rx task: keep it short. Without
+ * a hook the unit answers ERROR / SAFR_ACK_D_NO_SENSOR. */
+typedef uint8_t (*siot_netcore_limits_hook_t)(const uint8_t *args, size_t alen, bool dup, uint8_t *detail,
+                                              void *ctx);
+void siot_netcore_set_limits_hook(siot_netcore_limits_hook_t hook, void *ctx);
+
+/* ---- seams for the unit's sounder (features/siot_siren, protocol §14.13, v3.18) ---- */
+
+/* SOUND addressed to this unit — netcore has already refused a broadcast or
+ * another unit's MAC: returns SAFR_ACK_OK / _ERROR and the ACK's DETAIL; called
+ * again with `dup` for a retransmission (answer what was decided). SILENCE and
+ * RESET (to this unit or broadcast) are passed too, once, `args` NULL: the
+ * sounder stops, the answer is not used. Runs in the link's rx task: keep it
+ * short. Without a hook the unit answers SOUND with ERROR / SAFR_ACK_D_NO_SOUNDER. */
+typedef uint8_t (*siot_netcore_sounder_hook_t)(uint8_t cmd, const uint8_t *args, size_t alen, bool dup,
+                                               uint8_t *detail, void *ctx);
+void siot_netcore_set_sounder_hook(siot_netcore_sounder_hook_t hook, void *ctx);
+
+/* OUT_STATE, byte 24 of this unit's HEARTBEAT (protocol §7.3, v3.18): each
+ * feature sets its own bits — siot_sensing the active limit warnings
+ * (SAFR_OUT_LIMITS_MASK), siot_siren what the sounder is doing
+ * (SAFR_OUT_SOUND_MASK). A change of the sounder bits sends one extra
+ * HEARTBEAT at once. Safe from any task, before or after siot_netcore_start(). */
+void siot_netcore_set_out_state(uint8_t mask, uint8_t bits);
 
 /* This unit is in alarm (latched until RESET). */
 bool     siot_netcore_alarm_active(void);

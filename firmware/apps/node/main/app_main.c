@@ -30,6 +30,9 @@
 #if CONFIG_SIOT_FEATURE_SENSING
 #include "siot_sensing.h"
 #endif
+#if CONFIG_SIOT_FEATURE_SIREN
+#include "siot_siren.h"
+#endif
 
 static const char *TAG = "node";
 #define IS_BOARD false
@@ -115,6 +118,12 @@ void app_main(void)
     { /* protocol §7.1.6: a model without the sensor says NOT_SUPPORTED and reports nothing */
         const esp_err_t sense = siot_sensing_init();
         if (sense != ESP_OK && sense != ESP_ERR_NOT_SUPPORTED) ESP_LOGE(TAG, "heat / humidity sensing unavailable: %s", esp_err_to_name(sense));
+    }
+#endif
+#if CONFIG_SIOT_FEATURE_SIREN
+    { /* protocol §14.13: only a siren product (and the bench devkit) has a sounder */
+        const esp_err_t siren = siot_siren_init();
+        if (siren != ESP_OK && siren != ESP_ERR_NOT_SUPPORTED) ESP_LOGE(TAG, "sounder unavailable: %s", esp_err_to_name(siren));
     }
 #endif
 #if CONFIG_SIOT_FEATURE_OTA

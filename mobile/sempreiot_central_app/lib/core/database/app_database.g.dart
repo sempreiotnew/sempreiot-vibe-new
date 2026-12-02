@@ -1010,6 +1010,12 @@ class $MeshDevicesTable extends MeshDevices
       type: DriftSqlType.int,
       requiredDuringInsert: false,
       defaultValue: const Constant(0));
+  static const VerificationMeta _sounderModeMeta =
+      const VerificationMeta('sounderMode');
+  @override
+  late final GeneratedColumn<int> sounderMode = GeneratedColumn<int>(
+      'sounder_mode', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
   static const VerificationMeta _boardStateMeta =
       const VerificationMeta('boardState');
   @override
@@ -1081,6 +1087,7 @@ class $MeshDevicesTable extends MeshDevices
         sensorWet,
         caps,
         limitWarnings,
+        sounderMode,
         boardState,
         boardFlags,
         tableSyncedAt,
@@ -1235,6 +1242,12 @@ class $MeshDevicesTable extends MeshDevices
           limitWarnings.isAcceptableOrUnknown(
               data['limit_warnings']!, _limitWarningsMeta));
     }
+    if (data.containsKey('sounder_mode')) {
+      context.handle(
+          _sounderModeMeta,
+          sounderMode.isAcceptableOrUnknown(
+              data['sounder_mode']!, _sounderModeMeta));
+    }
     if (data.containsKey('board_state')) {
       context.handle(
           _boardStateMeta,
@@ -1334,6 +1347,8 @@ class $MeshDevicesTable extends MeshDevices
           .read(DriftSqlType.int, data['${effectivePrefix}caps']),
       limitWarnings: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}limit_warnings'])!,
+      sounderMode: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}sounder_mode']),
       boardState: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}board_state']),
       boardFlags: attachedDatabase.typeMapping
@@ -1384,6 +1399,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
   final int sensorWet;
   final int? caps;
   final int limitWarnings;
+  final int? sounderMode;
   final int? boardState;
   final int boardFlags;
   final DateTime? tableSyncedAt;
@@ -1418,6 +1434,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       required this.sensorWet,
       this.caps,
       required this.limitWarnings,
+      this.sounderMode,
       this.boardState,
       required this.boardFlags,
       this.tableSyncedAt,
@@ -1480,6 +1497,9 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       map['caps'] = Variable<int>(caps);
     }
     map['limit_warnings'] = Variable<int>(limitWarnings);
+    if (!nullToAbsent || sounderMode != null) {
+      map['sounder_mode'] = Variable<int>(sounderMode);
+    }
     if (!nullToAbsent || boardState != null) {
       map['board_state'] = Variable<int>(boardState);
     }
@@ -1551,6 +1571,9 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       sensorWet: Value(sensorWet),
       caps: caps == null && nullToAbsent ? const Value.absent() : Value(caps),
       limitWarnings: Value(limitWarnings),
+      sounderMode: sounderMode == null && nullToAbsent
+          ? const Value.absent()
+          : Value(sounderMode),
       boardState: boardState == null && nullToAbsent
           ? const Value.absent()
           : Value(boardState),
@@ -1602,6 +1625,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       sensorWet: serializer.fromJson<int>(json['sensorWet']),
       caps: serializer.fromJson<int?>(json['caps']),
       limitWarnings: serializer.fromJson<int>(json['limitWarnings']),
+      sounderMode: serializer.fromJson<int?>(json['sounderMode']),
       boardState: serializer.fromJson<int?>(json['boardState']),
       boardFlags: serializer.fromJson<int>(json['boardFlags']),
       tableSyncedAt: serializer.fromJson<DateTime?>(json['tableSyncedAt']),
@@ -1641,6 +1665,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       'sensorWet': serializer.toJson<int>(sensorWet),
       'caps': serializer.toJson<int?>(caps),
       'limitWarnings': serializer.toJson<int>(limitWarnings),
+      'sounderMode': serializer.toJson<int?>(sounderMode),
       'boardState': serializer.toJson<int?>(boardState),
       'boardFlags': serializer.toJson<int>(boardFlags),
       'tableSyncedAt': serializer.toJson<DateTime?>(tableSyncedAt),
@@ -1678,6 +1703,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
           int? sensorWet,
           Value<int?> caps = const Value.absent(),
           int? limitWarnings,
+          Value<int?> sounderMode = const Value.absent(),
           Value<int?> boardState = const Value.absent(),
           int? boardFlags,
           Value<DateTime?> tableSyncedAt = const Value.absent(),
@@ -1718,6 +1744,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
         sensorWet: sensorWet ?? this.sensorWet,
         caps: caps.present ? caps.value : this.caps,
         limitWarnings: limitWarnings ?? this.limitWarnings,
+        sounderMode: sounderMode.present ? sounderMode.value : this.sounderMode,
         boardState: boardState.present ? boardState.value : this.boardState,
         boardFlags: boardFlags ?? this.boardFlags,
         tableSyncedAt:
@@ -1777,6 +1804,8 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
       limitWarnings: data.limitWarnings.present
           ? data.limitWarnings.value
           : this.limitWarnings,
+      sounderMode:
+          data.sounderMode.present ? data.sounderMode.value : this.sounderMode,
       boardState:
           data.boardState.present ? data.boardState.value : this.boardState,
       boardFlags:
@@ -1823,6 +1852,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
           ..write('sensorWet: $sensorWet, ')
           ..write('caps: $caps, ')
           ..write('limitWarnings: $limitWarnings, ')
+          ..write('sounderMode: $sounderMode, ')
           ..write('boardState: $boardState, ')
           ..write('boardFlags: $boardFlags, ')
           ..write('tableSyncedAt: $tableSyncedAt, ')
@@ -1862,6 +1892,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
         sensorWet,
         caps,
         limitWarnings,
+        sounderMode,
         boardState,
         boardFlags,
         tableSyncedAt,
@@ -1900,6 +1931,7 @@ class MeshDevice extends DataClass implements Insertable<MeshDevice> {
           other.sensorWet == this.sensorWet &&
           other.caps == this.caps &&
           other.limitWarnings == this.limitWarnings &&
+          other.sounderMode == this.sounderMode &&
           other.boardState == this.boardState &&
           other.boardFlags == this.boardFlags &&
           other.tableSyncedAt == this.tableSyncedAt &&
@@ -1936,6 +1968,7 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
   final Value<int> sensorWet;
   final Value<int?> caps;
   final Value<int> limitWarnings;
+  final Value<int?> sounderMode;
   final Value<int?> boardState;
   final Value<int> boardFlags;
   final Value<DateTime?> tableSyncedAt;
@@ -1971,6 +2004,7 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
     this.sensorWet = const Value.absent(),
     this.caps = const Value.absent(),
     this.limitWarnings = const Value.absent(),
+    this.sounderMode = const Value.absent(),
     this.boardState = const Value.absent(),
     this.boardFlags = const Value.absent(),
     this.tableSyncedAt = const Value.absent(),
@@ -2007,6 +2041,7 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
     this.sensorWet = const Value.absent(),
     this.caps = const Value.absent(),
     this.limitWarnings = const Value.absent(),
+    this.sounderMode = const Value.absent(),
     this.boardState = const Value.absent(),
     this.boardFlags = const Value.absent(),
     this.tableSyncedAt = const Value.absent(),
@@ -2045,6 +2080,7 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
     Expression<int>? sensorWet,
     Expression<int>? caps,
     Expression<int>? limitWarnings,
+    Expression<int>? sounderMode,
     Expression<int>? boardState,
     Expression<int>? boardFlags,
     Expression<DateTime>? tableSyncedAt,
@@ -2081,6 +2117,7 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
       if (sensorWet != null) 'sensor_wet': sensorWet,
       if (caps != null) 'caps': caps,
       if (limitWarnings != null) 'limit_warnings': limitWarnings,
+      if (sounderMode != null) 'sounder_mode': sounderMode,
       if (boardState != null) 'board_state': boardState,
       if (boardFlags != null) 'board_flags': boardFlags,
       if (tableSyncedAt != null) 'table_synced_at': tableSyncedAt,
@@ -2119,6 +2156,7 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
       Value<int>? sensorWet,
       Value<int?>? caps,
       Value<int>? limitWarnings,
+      Value<int?>? sounderMode,
       Value<int?>? boardState,
       Value<int>? boardFlags,
       Value<DateTime?>? tableSyncedAt,
@@ -2154,6 +2192,7 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
       sensorWet: sensorWet ?? this.sensorWet,
       caps: caps ?? this.caps,
       limitWarnings: limitWarnings ?? this.limitWarnings,
+      sounderMode: sounderMode ?? this.sounderMode,
       boardState: boardState ?? this.boardState,
       boardFlags: boardFlags ?? this.boardFlags,
       tableSyncedAt: tableSyncedAt ?? this.tableSyncedAt,
@@ -2246,6 +2285,9 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
     if (limitWarnings.present) {
       map['limit_warnings'] = Variable<int>(limitWarnings.value);
     }
+    if (sounderMode.present) {
+      map['sounder_mode'] = Variable<int>(sounderMode.value);
+    }
     if (boardState.present) {
       map['board_state'] = Variable<int>(boardState.value);
     }
@@ -2302,6 +2344,7 @@ class MeshDevicesCompanion extends UpdateCompanion<MeshDevice> {
           ..write('sensorWet: $sensorWet, ')
           ..write('caps: $caps, ')
           ..write('limitWarnings: $limitWarnings, ')
+          ..write('sounderMode: $sounderMode, ')
           ..write('boardState: $boardState, ')
           ..write('boardFlags: $boardFlags, ')
           ..write('tableSyncedAt: $tableSyncedAt, ')
@@ -5332,6 +5375,483 @@ class SensorLimitsCompanion extends UpdateCompanion<SensorLimit> {
   }
 }
 
+class $CauseRulesTable extends CauseRules
+    with TableInfo<$CauseRulesTable, CauseRule> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CauseRulesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _ruleIdMeta = const VerificationMeta('ruleId');
+  @override
+  late final GeneratedColumn<int> ruleId = GeneratedColumn<int>(
+      'rule_id', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _recordMeta = const VerificationMeta('record');
+  @override
+  late final GeneratedColumn<Uint8List> record = GeneratedColumn<Uint8List>(
+      'record', aliasedName, false,
+      type: DriftSqlType.blob, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns => [ruleId, record];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'cause_rules';
+  @override
+  VerificationContext validateIntegrity(Insertable<CauseRule> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('rule_id')) {
+      context.handle(_ruleIdMeta,
+          ruleId.isAcceptableOrUnknown(data['rule_id']!, _ruleIdMeta));
+    }
+    if (data.containsKey('record')) {
+      context.handle(_recordMeta,
+          record.isAcceptableOrUnknown(data['record']!, _recordMeta));
+    } else if (isInserting) {
+      context.missing(_recordMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {ruleId};
+  @override
+  CauseRule map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CauseRule(
+      ruleId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}rule_id'])!,
+      record: attachedDatabase.typeMapping
+          .read(DriftSqlType.blob, data['${effectivePrefix}record'])!,
+    );
+  }
+
+  @override
+  $CauseRulesTable createAlias(String alias) {
+    return $CauseRulesTable(attachedDatabase, alias);
+  }
+}
+
+class CauseRule extends DataClass implements Insertable<CauseRule> {
+  final int ruleId;
+
+  /// The RULE record, 68 bytes, exactly as the board sent it.
+  final Uint8List record;
+  const CauseRule({required this.ruleId, required this.record});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['rule_id'] = Variable<int>(ruleId);
+    map['record'] = Variable<Uint8List>(record);
+    return map;
+  }
+
+  CauseRulesCompanion toCompanion(bool nullToAbsent) {
+    return CauseRulesCompanion(
+      ruleId: Value(ruleId),
+      record: Value(record),
+    );
+  }
+
+  factory CauseRule.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CauseRule(
+      ruleId: serializer.fromJson<int>(json['ruleId']),
+      record: serializer.fromJson<Uint8List>(json['record']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'ruleId': serializer.toJson<int>(ruleId),
+      'record': serializer.toJson<Uint8List>(record),
+    };
+  }
+
+  CauseRule copyWith({int? ruleId, Uint8List? record}) => CauseRule(
+        ruleId: ruleId ?? this.ruleId,
+        record: record ?? this.record,
+      );
+  CauseRule copyWithCompanion(CauseRulesCompanion data) {
+    return CauseRule(
+      ruleId: data.ruleId.present ? data.ruleId.value : this.ruleId,
+      record: data.record.present ? data.record.value : this.record,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CauseRule(')
+          ..write('ruleId: $ruleId, ')
+          ..write('record: $record')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(ruleId, $driftBlobEquality.hash(record));
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CauseRule &&
+          other.ruleId == this.ruleId &&
+          $driftBlobEquality.equals(other.record, this.record));
+}
+
+class CauseRulesCompanion extends UpdateCompanion<CauseRule> {
+  final Value<int> ruleId;
+  final Value<Uint8List> record;
+  const CauseRulesCompanion({
+    this.ruleId = const Value.absent(),
+    this.record = const Value.absent(),
+  });
+  CauseRulesCompanion.insert({
+    this.ruleId = const Value.absent(),
+    required Uint8List record,
+  }) : record = Value(record);
+  static Insertable<CauseRule> custom({
+    Expression<int>? ruleId,
+    Expression<Uint8List>? record,
+  }) {
+    return RawValuesInsertable({
+      if (ruleId != null) 'rule_id': ruleId,
+      if (record != null) 'record': record,
+    });
+  }
+
+  CauseRulesCompanion copyWith({Value<int>? ruleId, Value<Uint8List>? record}) {
+    return CauseRulesCompanion(
+      ruleId: ruleId ?? this.ruleId,
+      record: record ?? this.record,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (ruleId.present) {
+      map['rule_id'] = Variable<int>(ruleId.value);
+    }
+    if (record.present) {
+      map['record'] = Variable<Uint8List>(record.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CauseRulesCompanion(')
+          ..write('ruleId: $ruleId, ')
+          ..write('record: $record')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $RuleActionsTable extends RuleActions
+    with TableInfo<$RuleActionsTable, RuleAction> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $RuleActionsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _actionIdMeta =
+      const VerificationMeta('actionId');
+  @override
+  late final GeneratedColumn<int> actionId = GeneratedColumn<int>(
+      'action_id', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _kindMeta = const VerificationMeta('kind');
+  @override
+  late final GeneratedColumn<int> kind = GeneratedColumn<int>(
+      'kind', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _modeMeta = const VerificationMeta('mode');
+  @override
+  late final GeneratedColumn<int> mode = GeneratedColumn<int>(
+      'mode', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _durationSMeta =
+      const VerificationMeta('durationS');
+  @override
+  late final GeneratedColumn<int> durationS = GeneratedColumn<int>(
+      'duration_s', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+      'name', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns => [actionId, kind, mode, durationS, name];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'rule_actions';
+  @override
+  VerificationContext validateIntegrity(Insertable<RuleAction> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('action_id')) {
+      context.handle(_actionIdMeta,
+          actionId.isAcceptableOrUnknown(data['action_id']!, _actionIdMeta));
+    }
+    if (data.containsKey('kind')) {
+      context.handle(
+          _kindMeta, kind.isAcceptableOrUnknown(data['kind']!, _kindMeta));
+    } else if (isInserting) {
+      context.missing(_kindMeta);
+    }
+    if (data.containsKey('mode')) {
+      context.handle(
+          _modeMeta, mode.isAcceptableOrUnknown(data['mode']!, _modeMeta));
+    } else if (isInserting) {
+      context.missing(_modeMeta);
+    }
+    if (data.containsKey('duration_s')) {
+      context.handle(_durationSMeta,
+          durationS.isAcceptableOrUnknown(data['duration_s']!, _durationSMeta));
+    } else if (isInserting) {
+      context.missing(_durationSMeta);
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+          _nameMeta, name.isAcceptableOrUnknown(data['name']!, _nameMeta));
+    } else if (isInserting) {
+      context.missing(_nameMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {actionId};
+  @override
+  RuleAction map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return RuleAction(
+      actionId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}action_id'])!,
+      kind: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}kind'])!,
+      mode: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}mode'])!,
+      durationS: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}duration_s'])!,
+      name: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}name'])!,
+    );
+  }
+
+  @override
+  $RuleActionsTable createAlias(String alias) {
+    return $RuleActionsTable(attachedDatabase, alias);
+  }
+}
+
+class RuleAction extends DataClass implements Insertable<RuleAction> {
+  final int actionId;
+
+  /// KIND: 1 sounder.
+  final int kind;
+
+  /// SOUND MODE: 2 alert · 3 chirp.
+  final int mode;
+
+  /// 0 = until the rearme, else seconds.
+  final int durationS;
+  final String name;
+  const RuleAction(
+      {required this.actionId,
+      required this.kind,
+      required this.mode,
+      required this.durationS,
+      required this.name});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['action_id'] = Variable<int>(actionId);
+    map['kind'] = Variable<int>(kind);
+    map['mode'] = Variable<int>(mode);
+    map['duration_s'] = Variable<int>(durationS);
+    map['name'] = Variable<String>(name);
+    return map;
+  }
+
+  RuleActionsCompanion toCompanion(bool nullToAbsent) {
+    return RuleActionsCompanion(
+      actionId: Value(actionId),
+      kind: Value(kind),
+      mode: Value(mode),
+      durationS: Value(durationS),
+      name: Value(name),
+    );
+  }
+
+  factory RuleAction.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return RuleAction(
+      actionId: serializer.fromJson<int>(json['actionId']),
+      kind: serializer.fromJson<int>(json['kind']),
+      mode: serializer.fromJson<int>(json['mode']),
+      durationS: serializer.fromJson<int>(json['durationS']),
+      name: serializer.fromJson<String>(json['name']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'actionId': serializer.toJson<int>(actionId),
+      'kind': serializer.toJson<int>(kind),
+      'mode': serializer.toJson<int>(mode),
+      'durationS': serializer.toJson<int>(durationS),
+      'name': serializer.toJson<String>(name),
+    };
+  }
+
+  RuleAction copyWith(
+          {int? actionId,
+          int? kind,
+          int? mode,
+          int? durationS,
+          String? name}) =>
+      RuleAction(
+        actionId: actionId ?? this.actionId,
+        kind: kind ?? this.kind,
+        mode: mode ?? this.mode,
+        durationS: durationS ?? this.durationS,
+        name: name ?? this.name,
+      );
+  RuleAction copyWithCompanion(RuleActionsCompanion data) {
+    return RuleAction(
+      actionId: data.actionId.present ? data.actionId.value : this.actionId,
+      kind: data.kind.present ? data.kind.value : this.kind,
+      mode: data.mode.present ? data.mode.value : this.mode,
+      durationS: data.durationS.present ? data.durationS.value : this.durationS,
+      name: data.name.present ? data.name.value : this.name,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RuleAction(')
+          ..write('actionId: $actionId, ')
+          ..write('kind: $kind, ')
+          ..write('mode: $mode, ')
+          ..write('durationS: $durationS, ')
+          ..write('name: $name')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(actionId, kind, mode, durationS, name);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is RuleAction &&
+          other.actionId == this.actionId &&
+          other.kind == this.kind &&
+          other.mode == this.mode &&
+          other.durationS == this.durationS &&
+          other.name == this.name);
+}
+
+class RuleActionsCompanion extends UpdateCompanion<RuleAction> {
+  final Value<int> actionId;
+  final Value<int> kind;
+  final Value<int> mode;
+  final Value<int> durationS;
+  final Value<String> name;
+  const RuleActionsCompanion({
+    this.actionId = const Value.absent(),
+    this.kind = const Value.absent(),
+    this.mode = const Value.absent(),
+    this.durationS = const Value.absent(),
+    this.name = const Value.absent(),
+  });
+  RuleActionsCompanion.insert({
+    this.actionId = const Value.absent(),
+    required int kind,
+    required int mode,
+    required int durationS,
+    required String name,
+  })  : kind = Value(kind),
+        mode = Value(mode),
+        durationS = Value(durationS),
+        name = Value(name);
+  static Insertable<RuleAction> custom({
+    Expression<int>? actionId,
+    Expression<int>? kind,
+    Expression<int>? mode,
+    Expression<int>? durationS,
+    Expression<String>? name,
+  }) {
+    return RawValuesInsertable({
+      if (actionId != null) 'action_id': actionId,
+      if (kind != null) 'kind': kind,
+      if (mode != null) 'mode': mode,
+      if (durationS != null) 'duration_s': durationS,
+      if (name != null) 'name': name,
+    });
+  }
+
+  RuleActionsCompanion copyWith(
+      {Value<int>? actionId,
+      Value<int>? kind,
+      Value<int>? mode,
+      Value<int>? durationS,
+      Value<String>? name}) {
+    return RuleActionsCompanion(
+      actionId: actionId ?? this.actionId,
+      kind: kind ?? this.kind,
+      mode: mode ?? this.mode,
+      durationS: durationS ?? this.durationS,
+      name: name ?? this.name,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (actionId.present) {
+      map['action_id'] = Variable<int>(actionId.value);
+    }
+    if (kind.present) {
+      map['kind'] = Variable<int>(kind.value);
+    }
+    if (mode.present) {
+      map['mode'] = Variable<int>(mode.value);
+    }
+    if (durationS.present) {
+      map['duration_s'] = Variable<int>(durationS.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('RuleActionsCompanion(')
+          ..write('actionId: $actionId, ')
+          ..write('kind: $kind, ')
+          ..write('mode: $mode, ')
+          ..write('durationS: $durationS, ')
+          ..write('name: $name')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -5346,6 +5866,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $DeviceLabelsTable deviceLabels = $DeviceLabelsTable(this);
   late final $DeviceReadingsTable deviceReadings = $DeviceReadingsTable(this);
   late final $SensorLimitsTable sensorLimits = $SensorLimitsTable(this);
+  late final $CauseRulesTable causeRules = $CauseRulesTable(this);
+  late final $RuleActionsTable ruleActions = $RuleActionsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -5361,7 +5883,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         systemTests,
         deviceLabels,
         deviceReadings,
-        sensorLimits
+        sensorLimits,
+        causeRules,
+        ruleActions
       ];
 }
 
@@ -5865,6 +6389,7 @@ typedef $$MeshDevicesTableCreateCompanionBuilder = MeshDevicesCompanion
   Value<int> sensorWet,
   Value<int?> caps,
   Value<int> limitWarnings,
+  Value<int?> sounderMode,
   Value<int?> boardState,
   Value<int> boardFlags,
   Value<DateTime?> tableSyncedAt,
@@ -5902,6 +6427,7 @@ typedef $$MeshDevicesTableUpdateCompanionBuilder = MeshDevicesCompanion
   Value<int> sensorWet,
   Value<int?> caps,
   Value<int> limitWarnings,
+  Value<int?> sounderMode,
   Value<int?> boardState,
   Value<int> boardFlags,
   Value<DateTime?> tableSyncedAt,
@@ -6002,6 +6528,9 @@ class $$MeshDevicesTableFilterComposer
 
   ColumnFilters<int> get limitWarnings => $composableBuilder(
       column: $table.limitWarnings, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get sounderMode => $composableBuilder(
+      column: $table.sounderMode, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<int> get boardState => $composableBuilder(
       column: $table.boardState, builder: (column) => ColumnFilters(column));
@@ -6120,6 +6649,9 @@ class $$MeshDevicesTableOrderingComposer
       column: $table.limitWarnings,
       builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<int> get sounderMode => $composableBuilder(
+      column: $table.sounderMode, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<int> get boardState => $composableBuilder(
       column: $table.boardState, builder: (column) => ColumnOrderings(column));
 
@@ -6231,6 +6763,9 @@ class $$MeshDevicesTableAnnotationComposer
   GeneratedColumn<int> get limitWarnings => $composableBuilder(
       column: $table.limitWarnings, builder: (column) => column);
 
+  GeneratedColumn<int> get sounderMode => $composableBuilder(
+      column: $table.sounderMode, builder: (column) => column);
+
   GeneratedColumn<int> get boardState => $composableBuilder(
       column: $table.boardState, builder: (column) => column);
 
@@ -6302,6 +6837,7 @@ class $$MeshDevicesTableTableManager extends RootTableManager<
             Value<int> sensorWet = const Value.absent(),
             Value<int?> caps = const Value.absent(),
             Value<int> limitWarnings = const Value.absent(),
+            Value<int?> sounderMode = const Value.absent(),
             Value<int?> boardState = const Value.absent(),
             Value<int> boardFlags = const Value.absent(),
             Value<DateTime?> tableSyncedAt = const Value.absent(),
@@ -6338,6 +6874,7 @@ class $$MeshDevicesTableTableManager extends RootTableManager<
             sensorWet: sensorWet,
             caps: caps,
             limitWarnings: limitWarnings,
+            sounderMode: sounderMode,
             boardState: boardState,
             boardFlags: boardFlags,
             tableSyncedAt: tableSyncedAt,
@@ -6374,6 +6911,7 @@ class $$MeshDevicesTableTableManager extends RootTableManager<
             Value<int> sensorWet = const Value.absent(),
             Value<int?> caps = const Value.absent(),
             Value<int> limitWarnings = const Value.absent(),
+            Value<int?> sounderMode = const Value.absent(),
             Value<int?> boardState = const Value.absent(),
             Value<int> boardFlags = const Value.absent(),
             Value<DateTime?> tableSyncedAt = const Value.absent(),
@@ -6410,6 +6948,7 @@ class $$MeshDevicesTableTableManager extends RootTableManager<
             sensorWet: sensorWet,
             caps: caps,
             limitWarnings: limitWarnings,
+            sounderMode: sounderMode,
             boardState: boardState,
             boardFlags: boardFlags,
             tableSyncedAt: tableSyncedAt,
@@ -7935,6 +8474,281 @@ typedef $$SensorLimitsTableProcessedTableManager = ProcessedTableManager<
     ),
     SensorLimit,
     PrefetchHooks Function()>;
+typedef $$CauseRulesTableCreateCompanionBuilder = CauseRulesCompanion Function({
+  Value<int> ruleId,
+  required Uint8List record,
+});
+typedef $$CauseRulesTableUpdateCompanionBuilder = CauseRulesCompanion Function({
+  Value<int> ruleId,
+  Value<Uint8List> record,
+});
+
+class $$CauseRulesTableFilterComposer
+    extends Composer<_$AppDatabase, $CauseRulesTable> {
+  $$CauseRulesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get ruleId => $composableBuilder(
+      column: $table.ruleId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<Uint8List> get record => $composableBuilder(
+      column: $table.record, builder: (column) => ColumnFilters(column));
+}
+
+class $$CauseRulesTableOrderingComposer
+    extends Composer<_$AppDatabase, $CauseRulesTable> {
+  $$CauseRulesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get ruleId => $composableBuilder(
+      column: $table.ruleId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<Uint8List> get record => $composableBuilder(
+      column: $table.record, builder: (column) => ColumnOrderings(column));
+}
+
+class $$CauseRulesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CauseRulesTable> {
+  $$CauseRulesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get ruleId =>
+      $composableBuilder(column: $table.ruleId, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get record =>
+      $composableBuilder(column: $table.record, builder: (column) => column);
+}
+
+class $$CauseRulesTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $CauseRulesTable,
+    CauseRule,
+    $$CauseRulesTableFilterComposer,
+    $$CauseRulesTableOrderingComposer,
+    $$CauseRulesTableAnnotationComposer,
+    $$CauseRulesTableCreateCompanionBuilder,
+    $$CauseRulesTableUpdateCompanionBuilder,
+    (CauseRule, BaseReferences<_$AppDatabase, $CauseRulesTable, CauseRule>),
+    CauseRule,
+    PrefetchHooks Function()> {
+  $$CauseRulesTableTableManager(_$AppDatabase db, $CauseRulesTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CauseRulesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CauseRulesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CauseRulesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> ruleId = const Value.absent(),
+            Value<Uint8List> record = const Value.absent(),
+          }) =>
+              CauseRulesCompanion(
+            ruleId: ruleId,
+            record: record,
+          ),
+          createCompanionCallback: ({
+            Value<int> ruleId = const Value.absent(),
+            required Uint8List record,
+          }) =>
+              CauseRulesCompanion.insert(
+            ruleId: ruleId,
+            record: record,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$CauseRulesTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $CauseRulesTable,
+    CauseRule,
+    $$CauseRulesTableFilterComposer,
+    $$CauseRulesTableOrderingComposer,
+    $$CauseRulesTableAnnotationComposer,
+    $$CauseRulesTableCreateCompanionBuilder,
+    $$CauseRulesTableUpdateCompanionBuilder,
+    (CauseRule, BaseReferences<_$AppDatabase, $CauseRulesTable, CauseRule>),
+    CauseRule,
+    PrefetchHooks Function()>;
+typedef $$RuleActionsTableCreateCompanionBuilder = RuleActionsCompanion
+    Function({
+  Value<int> actionId,
+  required int kind,
+  required int mode,
+  required int durationS,
+  required String name,
+});
+typedef $$RuleActionsTableUpdateCompanionBuilder = RuleActionsCompanion
+    Function({
+  Value<int> actionId,
+  Value<int> kind,
+  Value<int> mode,
+  Value<int> durationS,
+  Value<String> name,
+});
+
+class $$RuleActionsTableFilterComposer
+    extends Composer<_$AppDatabase, $RuleActionsTable> {
+  $$RuleActionsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get actionId => $composableBuilder(
+      column: $table.actionId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get kind => $composableBuilder(
+      column: $table.kind, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get mode => $composableBuilder(
+      column: $table.mode, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get durationS => $composableBuilder(
+      column: $table.durationS, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get name => $composableBuilder(
+      column: $table.name, builder: (column) => ColumnFilters(column));
+}
+
+class $$RuleActionsTableOrderingComposer
+    extends Composer<_$AppDatabase, $RuleActionsTable> {
+  $$RuleActionsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get actionId => $composableBuilder(
+      column: $table.actionId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get kind => $composableBuilder(
+      column: $table.kind, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get mode => $composableBuilder(
+      column: $table.mode, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get durationS => $composableBuilder(
+      column: $table.durationS, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get name => $composableBuilder(
+      column: $table.name, builder: (column) => ColumnOrderings(column));
+}
+
+class $$RuleActionsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $RuleActionsTable> {
+  $$RuleActionsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get actionId =>
+      $composableBuilder(column: $table.actionId, builder: (column) => column);
+
+  GeneratedColumn<int> get kind =>
+      $composableBuilder(column: $table.kind, builder: (column) => column);
+
+  GeneratedColumn<int> get mode =>
+      $composableBuilder(column: $table.mode, builder: (column) => column);
+
+  GeneratedColumn<int> get durationS =>
+      $composableBuilder(column: $table.durationS, builder: (column) => column);
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+}
+
+class $$RuleActionsTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $RuleActionsTable,
+    RuleAction,
+    $$RuleActionsTableFilterComposer,
+    $$RuleActionsTableOrderingComposer,
+    $$RuleActionsTableAnnotationComposer,
+    $$RuleActionsTableCreateCompanionBuilder,
+    $$RuleActionsTableUpdateCompanionBuilder,
+    (RuleAction, BaseReferences<_$AppDatabase, $RuleActionsTable, RuleAction>),
+    RuleAction,
+    PrefetchHooks Function()> {
+  $$RuleActionsTableTableManager(_$AppDatabase db, $RuleActionsTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$RuleActionsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$RuleActionsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$RuleActionsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> actionId = const Value.absent(),
+            Value<int> kind = const Value.absent(),
+            Value<int> mode = const Value.absent(),
+            Value<int> durationS = const Value.absent(),
+            Value<String> name = const Value.absent(),
+          }) =>
+              RuleActionsCompanion(
+            actionId: actionId,
+            kind: kind,
+            mode: mode,
+            durationS: durationS,
+            name: name,
+          ),
+          createCompanionCallback: ({
+            Value<int> actionId = const Value.absent(),
+            required int kind,
+            required int mode,
+            required int durationS,
+            required String name,
+          }) =>
+              RuleActionsCompanion.insert(
+            actionId: actionId,
+            kind: kind,
+            mode: mode,
+            durationS: durationS,
+            name: name,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$RuleActionsTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $RuleActionsTable,
+    RuleAction,
+    $$RuleActionsTableFilterComposer,
+    $$RuleActionsTableOrderingComposer,
+    $$RuleActionsTableAnnotationComposer,
+    $$RuleActionsTableCreateCompanionBuilder,
+    $$RuleActionsTableUpdateCompanionBuilder,
+    (RuleAction, BaseReferences<_$AppDatabase, $RuleActionsTable, RuleAction>),
+    RuleAction,
+    PrefetchHooks Function()>;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -7961,4 +8775,8 @@ class $AppDatabaseManager {
       $$DeviceReadingsTableTableManager(_db, _db.deviceReadings);
   $$SensorLimitsTableTableManager get sensorLimits =>
       $$SensorLimitsTableTableManager(_db, _db.sensorLimits);
+  $$CauseRulesTableTableManager get causeRules =>
+      $$CauseRulesTableTableManager(_db, _db.causeRules);
+  $$RuleActionsTableTableManager get ruleActions =>
+      $$RuleActionsTableTableManager(_db, _db.ruleActions);
 }

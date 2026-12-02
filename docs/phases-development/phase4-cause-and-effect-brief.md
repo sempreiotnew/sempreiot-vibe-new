@@ -276,6 +276,11 @@ Order: A → B → C. C and B are independent in code and may be swapped if a si
 - **R7 — Alarm → siren time.** Alarm up to the Central, `SOUND` down with retries, or the reflected
   alarm: seconds, unmeasured. The standards set a maximum (to look up with R8). Measured on the real
   bench mesh in slice 2, from the farthest unit.
+- **R9 — The board's NVS partition is 24 KB** (`partitions_board.csv`, `nvs` 0x6000), shared by Wi-Fi,
+  up to 120 device records (3 NVS entries each), the two label tables and, from slice 1, the limit
+  table (≈ 2.6 KB full); rules and Ações will add more. At full capacity it may not fit. Measure free
+  entries on the bench with a full table; growing the partition changes the partition table, which
+  is a **cable flash** of every board — decide before production, not after.
 - **R8 — The certification standard is unknown** (phase 5 brief O1). User-edited rules, conditions
   (SE), user actions, delays and the outage behaviour are all bounded by it (EN 54-2 / UL 864 and
   the sounder standards). Answer before slices 3–4 are coded.
@@ -395,6 +400,16 @@ confirmations that do not exist, and the firmware's limits shape them.
 
 Slice 1 follows the HDC2080 work directly. Slices 2–3 need a siren PCB only for sound.
 
+**Corrected by the product owner, 2026-12-01: "Configuração do sistema" is for the Central AND for
+users.** A user (phone / web, over MQTT) gets the same tabs and the same fields as the tablet, with
+the same permission level. So the remote side is **part of every slice**, not a last slice: a slice is
+done when the tablet edits it offline **and** a user edits it through the Central. Row 5 above is
+what remains common (who-edited audit, refusal while the Central is offline); it no longer holds the
+rules, Ações and limits back. The offline rule does not change: the user's request goes to the
+Central, which stores and runs everything; a screen shows "Confirmado pela Central" only from the
+Central's answer; with the Central offline a user can read but not change. **Owed for slice 1:** the
+user side of Zonas + Limites (today the drawer entry exists only in the central build).
+
 ### 9.6 OTA for every slice
 
 - Order: the Central first, then mains units, then battery units (a newer tablet on an older Central
@@ -410,12 +425,20 @@ Slice 1 follows the HDC2080 work directly. Slices 2–3 need a siren PCB only fo
 | # | Question | Recommendation |
 |---|---|---|
 | E1 | Confirm §9.2 and §9.3 as adopted | yes |
-| E2 | Does a "Fora do limite" warning clear by itself when the reading is back inside the limits (with a hysteresis), or is it held until RESET? | clears by itself, with a hysteresis (e.g. 1 °C / 3 %), every crossing in the event history |
+| E2 | Does a "Fora do limite" warning clear by itself when the reading is back inside the limits (with a hysteresis), or is it held until RESET? | **Decided 2026-11-30: clears by itself**, margin 1.0 °C / 3 %, every crossing in the event history (protocol §15.5). **Also decided:** the screen names are "Temperatura alta / baixa" and "Umidade alta / baixa" — "Fora do limite" is only the family's name in this brief |
 | E3 | Doors: with no rules or the Central dead, do **all** doors unlock on **any** alarm? | decide with the I/O module (security vs. life safety) |
 | E4 | Doors: a door unit that lost the Central — unlock or keep its state? | same |
 | E5 | Doors: what relocks — only `RESET`, or also a timer? | only `RESET` |
 | E6 | I/O hardware: how many relays, and a door-contact input for feedback? | needed before slice "later" |
 | E7 | With the Central dead nobody can send `SILENCE`: how is a sounding siren stopped? | a long press on the siren's own button silences that siren (never clears an alarm); everything else waits for the Central — §9.11 item 6 |
+
+**Written 2026-11-30 as protocol revision 3.17** (specified, not implemented): the limit event codes
+(`TEMP_HIGH` / `TEMP_LOW` / `HUMIDITY_HIGH` / `HUMIDITY_LOW`, §7.1.2), the board → unit command
+(`SET_LIMITS`, §7.6 `0x09`), the board ↔ tablet limit table (§15), `CAPS` in `NAME_ANNOUNCE` and
+`DEVICE_TABLE` `format = 3` (§7.11, §7.12), the floor aligned with §9.11 (§14.1, §14.5) and the root's
+alarm reflector (§14.9). **Still to write** (with slices 3–5): the cause-event field, the
+conditions and the **duration** (§9.12 — behaviour already in protocol §14.10) in the RULE record, the
+unit's active limit warnings in `HEARTBEAT`, the action table, the mirror messages.
 
 Protocol additions to write in the revision (to-do list, not layouts): the "Fora do limite" event
 codes; a board → unit command carrying the unit's limits; the board ↔ tablet limit table
@@ -546,3 +569,80 @@ overheard alarm from a linked unit with the board dead") is to be aligned with �
    `safr_product.dart` and the 3D `models.json`.
 5. The file keeps its name for now (renaming touches the build and the docs); `products.yaml` only if
    it starts to mislead.
+6. **As built in slice 1 (2026-11-30):** a `CAPS` bit is added at run time by the feature that provides
+   it (`siot_netcore_add_caps`: the sensing feature adds TEMPERATURE | HUMIDITY once its sensor answers
+   at boot), so a unit never claims what its image does not run (protocol §7.11). The `pinmap.yaml`
+   capability block and its C / Dart generators come with slice 2, when the outputs (sounder) need
+   them.
+7. **Battery units in slice 1:** the battery image has no sensing yet (phase 5 brief step 5), so it
+   states no sensor bit and receives no limits; slice 1 checks limits on **mains units only**. The
+   battery side (2 consecutive wakes, RTC state — already in `siot_sensing_limits`) is wired when the
+   battery unit's sensing is.
+
+### 9.12 How long the effect lasts — ENQUANTO (decided 2026-12-01, asked by the product owner)
+
+1. **A rule reads QUANDO … em … SE … → ENTÃO … [duração].** Three choices in the editor:
+   **até o rearme** (today's behaviour, the default) · **por N segundos** · **enquanto durar** (the
+   output is on only while the cause lasts and stops by itself). Example: "Temperatura alta em Sala
+   de servidores → liga o exaustor **enquanto durar**".
+2. **SE and ENQUANTO are different things.** SE is checked once, when the event arrives, and decides
+   whether the rule fires. ENQUANTO decides when the effect stops. A rule can have both.
+3. **A fire alarm never uses it:** it is latched until the rearme, and nothing stops an evacuation
+   by itself. The editor offers ENQUANTO for the limit warnings (§9.2 — they already send a start
+   and an end, slice 1), faults, and later the inputs of the I/O devices.
+4. **Run by the Central only**, offline like everything else. Behaviour in protocol §14.10: the
+   Central counts who is holding each output (two zones on one relay release it at the last end);
+   the output is a **lease the Central renews**, so a dead Central or a lost message cannot leave it
+   on forever; the Central re-reads each unit's state from its heartbeat, so a lost "ended" is
+   noticed.
+5. **Limits:** a battery unit reports the end up to 60 s late; battery outputs are left out; "on
+   while between 18:00 and 08:00" (the clock as the cause) is not included.
+6. **Delivery:** with slice 3 (rules + matrix), where the RULE record gets the duration, the
+   cause-event field and the conditions in one protocol revision. Sirens gain little from it; it
+   matters with the I/O devices. No change to slice 1.
+7. **Open:** an output that must stay **on** when the Central is lost (a door release) — with
+   E3–E7; what happens to an output held by a unit that went offline; the lease time (bench starting
+   point 120 s, renewed every 60 s). The mockup does not show the duration selector yet.
+
+### 9.13 Rules, Ações and the sounder in one step (decided 2026-12-01)
+
+The product owner asked for the **O que acontece** and **Ações** tabs now. A rule needs an output
+that obeys, so slices 2 (sounder only), 3 and 4 of §9.5 are built together as protocol revision
+**3.18**; the root's reflector and the Central-outage floor (§9.11) follow as the next step, and the
+user side (phone / web) of all four tabs after that.
+
+1. **Built:** the sounder on the unit (`SOUND`, `SILENCE`, `RESET`, its state in the heartbeat); on
+   the Central the rule table and engine (fire alarms and limit warnings as causes, conditions,
+   duration with holders and leases), the action table, and a report of every rule it fires
+   (`RULE_EVENT`); on the tablet the two tabs (Frases, Matriz, Mapa, editor, "Testar sem som", the
+   two templates). Layouts: protocol §14.3–§14.13, §7.3 `OUT_STATE`.
+2. **No siren hardware:** every bench devkit (`0x02FF`) is a detector **and** a siren; it keeps the
+   sounder state, reports it, and drives the product's `sounder` pin when `pinmap.yaml` has one
+   (none today — add a pin and wire a plain LED to see it). Never the status LED. The tablet shows
+   "tocando" from the unit's own heartbeat.
+3. **One rule, up to four outputs** (the mockup's tick list), instead of one rule per output.
+4. **Two durations, one meaning.** The mockup has a time on the action (Ações) and on the rule (POR
+   QUANTO TEMPO). The rule's first choice is "the action's own time" — shown as "até o rearme" for
+   an action that has no time; "por um tempo" and "enquanto durar" override the action.
+5. **The floor while the Central is alive:** with no enabled fire rule, the Central sounds every
+   siren on every fire alarm. With one or more, the rules decide — an alarm no rule covers sounds
+   nothing, and the Matriz flags it. **With the Central dead nothing sounds until the reflector is
+   built** (§9.11) — stated on the screen.
+6. **Caps:** 32 rules, 16 user actions (the Central's NVS is 24 KB, R9).
+7. **Conditions that cannot be judged are false:** a time condition before the Central got the time
+   from the tablet since it started, a reading older than 120 s. Reported, never silent.
+8. **A cause unit that goes offline ends its "enquanto durar"** (safe side for sounders; an output
+   that must stay on is decided with the I/O devices, E3–E7).
+9. **Not in this step:** the reflector and the outage floor; the units' own cause lists
+   (`SET_LINKS`); the emergency button as a cause (no station yet); "confirmação por 2 detectores";
+   the Matriz PDF export; the Vínculos section of the Dispositivo screen; the user side.
+10. **Firmware status (2026-12-01): written, host-tested (148 tests), built for node / board / leaf,
+    not run on units.** Also not done on the firmware side: `SOUND` from the Central to island units
+    (the tablet's tunnel carries only what the tablet sends). **R9 in numbers:** the Central's `nvs`
+    holds 630 entries of 32 bytes (5 of its 6 pages; one stays free). Full tables take: rules 71–73
+    entries (2,180 bytes), Ações 22 (628 bytes), the two label tables 146, limits 83; each device
+    record takes **5** entries (76 bytes — not 3), so 120 units take 600; Wi-Fi, the radio calibration
+    and the installation code take about 125 (estimated, not measured on a unit). Everything at its
+    cap is about 1,050 entries: **it does not fit, and did not before this step** (about 955). With
+    every table at its cap there is room for about 36 units; with 120 units there is room for no
+    table. A table that cannot be written is refused ("table full") and not kept in RAM either.

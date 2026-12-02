@@ -7,6 +7,7 @@ import 'safr_v2_frame.dart';
 part 'safr_ota_payloads.dart';
 part 'safr_ota_rollout_payloads.dart';
 part 'safr_limit_payloads.dart';
+part 'safr_rule_payloads.dart';
 
 /// Payload models and per-MSG_TYPE fixed-layout codecs.
 /// Layouts: docs/safr/protocol-safr-v3.md §7 (v2 §6 layouts decode-compatibly:
@@ -68,6 +69,10 @@ enum SafrEventCode {
   tempLow(0x10),
   humidityHigh(0x11),
   humidityLow(0x12),
+
+  /// v3.19 (spec §7.1.2, §14.13): a siren told to sound is a unit in ALARM,
+  /// latched until its RESET like any other. An effect, never a fire cause.
+  sounderOn(0x13),
   unknown(0xFF);
 
   const SafrEventCode(this.wire);
@@ -138,6 +143,13 @@ abstract final class SafrCaps {
   /// humidity sensor. Null (not stated) = it cannot.
   static bool takesLimits(int? caps) =>
       caps != null && caps & (temperature | humidity) != 0;
+
+  /// The unit has a sounder (v3.18 §14.6 item 3, §14.13): CAPS bit 3, or —
+  /// for a unit that states no CAPS — PRODUCT `0x0201` (the siren) or
+  /// `0x02FF` (the bench devkit).
+  static bool hasSounder(int? caps, int? productCode) => caps != null
+      ? caps & sounder != 0
+      : productCode == 0x0201 || productCode == 0x02FF;
 }
 
 enum SafrNodeRole {
@@ -166,6 +178,11 @@ enum SafrCommand {
   /// Operator alarm reset (spec §7.1.4) — the ONLY thing that clears a
   /// latched alarm (UL 864 / NFPA 72).
   reset(0x05),
+
+  /// v3.8 / v3.18 (spec §14.5, §14.13): drive ONE unit's sounder, `MODE u8
+  /// ‖ DURATION_S u16`. The board sends it as the effect of a rule; the
+  /// tablet does not send it in this step.
+  sound(0x06),
 
   /// v3.10 (spec §7.6): a plain restart of ONE unit — the board, a mains
   /// unit or a battery unit. Nothing is erased; never broadcast. The unit
@@ -255,7 +272,27 @@ enum SafrCommand {
   delLimit(0x28),
 
   /// Board-only: reply with LIMIT_TABLE pages.
-  getLimits(0x29);
+  getLimits(0x29),
+
+  // ── v3.18 rules and actions (spec §14.3, §14.11) ───────────────────────
+
+  /// Board-only: create or replace a rule (one 68-byte RULE record).
+  setRule(0x23),
+
+  /// Board-only: delete a rule.
+  delRule(0x24),
+
+  /// Board-only: reply with RULE_TABLE pages.
+  getRules(0x25),
+
+  /// Board-only: create or replace a user action.
+  setAction(0x2A),
+
+  /// Board-only: delete a user action (refused while a rule names it).
+  delAction(0x2B),
+
+  /// Board-only: reply with ACTION_TABLE pages.
+  getActions(0x2C);
 
   const SafrCommand(this.wire);
   final int wire;
@@ -279,7 +316,13 @@ enum SafrCommand {
         SafrCommand.setDeviceIds ||
         SafrCommand.setLimit ||
         SafrCommand.delLimit ||
-        SafrCommand.getLimits =>
+        SafrCommand.getLimits ||
+        SafrCommand.setRule ||
+        SafrCommand.delRule ||
+        SafrCommand.getRules ||
+        SafrCommand.setAction ||
+        SafrCommand.delAction ||
+        SafrCommand.getActions =>
           true,
         _ => false,
       };
@@ -468,9 +511,24 @@ class SafrHeartbeatPayload extends SafrV2Payload {
     this.dlMap,
     this.boardRssi,
     this.humidityPct,
+    this.outState,
   });
 
   static const wireLength = 20;
+
+  /// v3.18 OUT_STATE (spec §7.3), at offset 24, mains units: bits 0–3 the
+  /// unit's active limit warnings (`safrLimitWarn*`), bits 4–6 what its
+  /// sounder is doing now (the `SOUND` `MODE`). Null when not sent (a
+  /// heartbeat of 24 bytes or less): it then says nothing about either
+  /// half.
+  final int? outState;
+
+  /// The active limit warnings of [outState]; null when it was not sent.
+  int? get limitWarnings => outState == null ? null : outState! & 0x0F;
+
+  /// The sounder `MODE` of [outState] (0 silent · 1 evacuate · 2 alert ·
+  /// 3 chirp); null when it was not sent.
+  int? get sounderMode => outState == null ? null : (outState! >> 4) & 0x07;
 
   /// v3.16 HUMIDITY (spec §7.3), whole %: at offset 23 for every sender (a
   /// battery unit fills 20–22 with "not there"). Null when not sent (a
@@ -535,6 +593,7 @@ class SafrHeartbeatPayload extends SafrV2Payload {
           p.length > wireLength + 2 && p[22] != 0x7F ? p[22].toSigned(8) : null,
       humidityPct:
           p.length > wireLength + 3 && p[23] != safrNaU8 ? p[23] : null,
+      outState: p.length > wireLength + 4 ? p[24] : null,
     );
   }
 }

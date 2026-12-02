@@ -5,9 +5,11 @@ menu "SempreIoT device table (siot_devtab)"
         default 120
         range 8 250
         help
-            One NVS blob per device (~74 bytes = 3 NVS entries) in the 24 KB
-            "nvs" partition shared with Wi-Fi. 120 leaves headroom; 250 needs
-            the partition decision recorded in the OTA blueprint §8
-            (installation-lifecycle-v1.md §3.1). Never raise it in the field.
+            One NVS blob per device (76 bytes = 5 NVS entries, measured
+            2026-12-01) in the 24 KB "nvs" partition shared with Wi-Fi, the
+            labels, the limits, the rules and the actions. 120 does NOT fit
+            there with those tables full (about 36 do); the product needs 250.
+            Open before production: docs/ota/before-production.md item 15.
+            Never raise it in the field.
 
 endmenu

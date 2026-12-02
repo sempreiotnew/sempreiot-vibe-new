@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
@@ -66,7 +67,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
   });
 
   test('schema v10 -> v11 adds the firmware update history, rows kept',
@@ -117,7 +118,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
   });
 
   test('schema v11 -> v12 adds where the image came from, rows kept', () async {
@@ -162,7 +163,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
   });
 
   test('schema v12 -> v13 adds the system tests, rows kept', () async {
@@ -210,7 +211,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
   });
 
   test('schema v13 -> v14 adds the downlink count column, rows kept', () async {
@@ -240,7 +241,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
   });
 
   test('schema v14 -> v15 adds the label ids and tables, drops the zone string',
@@ -286,7 +287,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
   });
 
   test('schema v15 -> v16 drops the degraded-link flag, rows kept', () async {
@@ -324,7 +325,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
   });
 
   test(
@@ -373,7 +374,7 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
   });
 
   test(
@@ -426,6 +427,71 @@ void main() {
         .customSelect('PRAGMA user_version')
         .map((row) => row.read<int>('user_version'))
         .getSingle();
-    expect(version, 18);
+    expect(version, 19);
+  });
+  test(
+      'schema v18 -> v19 adds the rule and action tables and the sounder '
+      'state, rows kept', () async {
+    final dir = await Directory.systemTemp.createTemp('siot_migr_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/sempreiot.sqlite');
+
+    final fresh = AppDatabase.forTesting(NativeDatabase(file));
+    await fresh.into(fresh.meshDevices).insert(MeshDevicesCompanion.insert(
+          mac: _unitA,
+          firstSeenAt: DateTime.utc(2026, 11, 1),
+          lastSeenAt: DateTime.utc(2026, 11, 2),
+          limitWarnings: const Value(5),
+        ));
+    await fresh.close();
+
+    final upgraded = AppDatabase.forTesting(NativeDatabase(file, setup: (raw) {
+      raw.execute('DROP TABLE cause_rules');
+      raw.execute('DROP TABLE rule_actions');
+      raw.execute('ALTER TABLE mesh_devices DROP COLUMN sounder_mode');
+      raw.execute('PRAGMA user_version = 18');
+    }));
+    addTearDown(upgraded.close);
+
+    final r = await (upgraded.select(upgraded.meshDevices)
+          ..where((t) => t.mac.equals(_unitA)))
+        .getSingle();
+    expect(r.limitWarnings, 5);
+    expect(r.sounderMode, isNull);
+
+    await upgraded.replaceCauseRules(
+      2,
+      [
+        CauseRulesCompanion.insert(
+            ruleId: const Value(4), record: Uint8List(68)),
+      ],
+      DateTime.utc(2026, 12, 1),
+    );
+    await upgraded.replaceRuleActions(
+      1,
+      [
+        RuleActionsCompanion.insert(
+            actionId: const Value(16),
+            kind: 1,
+            mode: 2,
+            durationS: 120,
+            name: 'Aviso'),
+      ],
+      DateTime.utc(2026, 12, 1),
+    );
+    expect(await upgraded.select(upgraded.causeRules).get(), hasLength(1));
+    expect(await upgraded.select(upgraded.ruleActions).get(), hasLength(1));
+    expect(await upgraded.watchTableRev(ruleTableMetaKey).first, 2);
+    // Leaving the installation takes the two tables with it.
+    await upgraded.forgetInstallationUnits();
+    expect(await upgraded.select(upgraded.causeRules).get(), isEmpty);
+    expect(await upgraded.select(upgraded.ruleActions).get(), isEmpty);
+    expect(await upgraded.getMeta(ruleTableMetaKey), isNull);
+    expect(await upgraded.getMeta(actionTableMetaKey), isNull);
+    final version = await upgraded
+        .customSelect('PRAGMA user_version')
+        .map((row) => row.read<int>('user_version'))
+        .getSingle();
+    expect(version, 19);
   });
 }

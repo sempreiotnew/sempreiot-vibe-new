@@ -135,6 +135,12 @@ CENTRAL:    Splash → MainScreen (locked, _PinOverlay) → Principal (_CentralD
             drawer: StorageScreen, DeviceInfoScreen, DeviceAccessScreen ⟶ EditorGate ⟶ AccessPinsScreen ⟶ PinChangeScreen / AuditLogScreen,
                     SerialLogsScreen ⟶ SafrDetailScreen (also from an event card's sheet)
                     DeviceUpdateScreen ("Atualizar dispositivos", §5 "Atualizar dispositivos")
+                    SystemConfigScreen ("Configuração do sistema", 2026-11-30, phase 4 brief §9.4): four tabs since 2026-12-01
+                      (scrollable on a phone) — Zonas (LabelsBody) · O que acontece (RulesTab) · Ações (ActionsTab) ·
+                      Limites dos sensores (SensorLimitsTab: zone defaults + unit overrides, protocol §15; PIN Nível 4 on the first
+                      Salvar; status only from LIMIT_TABLE and the units' PENDING_LIMITS) — replaces the "Zonas" item;
+                      Endereçamentos stays its own item (LabelsScreen, inline editing, no dialogs).
+                      The two new tabs are described under "Configuração do sistema — O que acontece e Ações" below
             Rede device popover (a tap on a unit): facts, Identificar / Testar / Silenciar / Rearmar / Reiniciar — answered on the map — and Abrir dispositivo
             (Rede 3D, the prototype 3D cloud behind the strip's 3D button, was removed on 2026-10-14)
 ```
@@ -285,7 +291,15 @@ topologyProvider [topology_provider.dart]: nodes from supervision; role fallback
 - *A better root, suggested (2026-11-13):* every mains unit says how it hears the central's board (`BOARD_RSSI`, protocol §7.3, v3.11; kept in memory by `board_signal_provider.dart`, shown in the unit's popover as **SINAL ATÉ A CENTRAL** and carried as `TopologyNode.boardRssi`). `RootAdvisor` (`application/root_advisor_provider.dart`, started with the app in central mode) compares them with the root's: a unit that has heard the board at least **10 dB** better than the root for **10 minutes** without a break is suggested (**on the bench 1 minute**, `rootAdviceHoldBench` — `docs/ota/before-production.md` item 10). Rede then shows one line under the strip (`widgets/root_advice_banner.dart`) — "*outside* ouve a central melhor que o root atual · −48 dBm, contra −71 dBm de *1 andar*" — with **Tornar root** (two taps, no dialog) and **Agora não** (that unit is not suggested again for 24 h). The central finds the unit; a person says yes; nothing changes by itself. On yes the tablet sends `COMMAND ROOT_TAKE` (protocol §7.6) and the same line follows the change: ✓ the board took it, ✓✓ the unit confirmed, **"é o root agora"** when the map shows it at level 1, or red **"não assumiu"** after `rootTakeWindow` (120 s, not measured on the bench yet). Never suggested with an alarm held, while the root is being chosen, with the board off the link, for a battery unit, or for one hour after a change was tried; the button is disabled while a system test or an update runs. On the phone of an **Administrador** the same line and button (asked to the central, which only accepts the unit it suggests: `docs/cloud/central-mirror.md` §4.12). When the root loses power the next root is still the first unit to reach the board, as before — the suggestion then comes back by itself if that one is not the best. Tests: `test/central/root_advice_test.dart`.
 - *Reiniciar (2026-11-13):* every unit's popover — Dispositivo AC and Dispositivo Bateria alike — has **Reiniciar**, and the Central's popover has **Reiniciar central** (its board): `COMMAND RESTART` (protocol §7.6, v3.10), a plain restart that erases nothing. Two taps, no dialog: the first arms the button ("Confirmar", red, 4 s), the second sends it. The steps are what crossed the wire: ✓ the board took it, ✓✓ the unit's own ACK (sent before it restarts; a battery unit's on its next wake), then **"Reiniciar · voltou"** when the unit's first frame of the next boot arrives (another `BOOT_CTR` than its ACK's — `SafrTrafficTick.bootCtr`, read in `DeviceCommandTracker._onTraffic`), or red **"não voltou"** after `restartReturnWindow` (120 s, not measured on the bench yet). Not offered while a system test or an update runs, nor to a unit out of communication. A unit's alarm held on the panel stays held: only Rearmar clears it. On the tablet, and on the phone of an **Administrador** of the central (asked to the central: `docs/cloud/central-mirror.md` §4.11); everyone else sees it disabled, with why. Tests: `test/central/device_restart_test.dart`, `rede_feedback_test.dart`.
 
-**Latching.** `MeshDevices.alarmLatched` is set on any accepted ALARM (live or journaled) and cleared only by `AppDatabase.clearAlarmLatch`, called when the unit itself confirms the RESET COMMAND (`SafrDownlink.confirmReset`, from the command tracker on the unit's own ACK) — or, for a unit the registry says is out of communication, from `SafrDownlink.sendReset` when the root ACKs it, so an alarm from a unit that is gone can still be reset. The RESET is always sent to one device: from the alarm-hold banner on Principal (`latched_alarm_banner.dart` — **Rearmar** on each device, **Rearmar tudo** = one RESET to each device listed, never a broadcast, changed 2026-11-12) or from the Rede device popover. Test: `test/central/latched_alarm_banner_test.dart`. The Eventos tab was removed on 2026-09-23. RESTORE events never touch it; the latch survives restarts. Test: `test/safr/safr_ingest_test.dart` "ALARM latches; RESTORE does NOT clear".
+**Latching.** `MeshDevices.alarmLatched` is set on any accepted ALARM (live or journaled) and cleared only by `AppDatabase.clearAlarmLatch`, called when the unit itself confirms the RESET COMMAND (`SafrDownlink.confirmReset`, from the command tracker on the unit's own ACK) — or, for a unit the registry says is out of communication, from `SafrDownlink.sendReset` when the root ACKs it, so an alarm from a unit that is gone can still be reset. The RESET is always sent to one device: from the alarm-hold banner on Principal (`latched_alarm_banner.dart` — **Rearmar** on each device, **Rearmar tudo** = one RESET to each device listed, never a broadcast, changed 2026-11-12) or from the Rede device popover. Test: `test/central/latched_alarm_banner_test.dart`. The Eventos tab was removed on 2026-09-23. RESTORE events never touch it; the latch survives restarts. Test: `test/safr/safr_ingest_test.dart` "ALARM latches; RESTORE does NOT clear". *(2026-12-02, protocol 3.19)* A siren told to sound raises ALARM `SOUNDER_ON` (`0x13`) and is latched like any unit: "Sirene acionada" on its tile (`alarmCauseWords`), its own Rearmar, and Rearmar tudo reaches it. In Estado do sistema the alarm tiles are as tall as the Rearmar tudo tile (`StateDevicesRow` / `StateDevicesGrid`), so their edges line up.
+
+**Zonas — apagar (2026-12-02, protocol 3.19).** The Central answers a refused `DEL_LABEL` with one code (`0x08` in use) for three reasons; `zoneInUseWords` (`domain/labels/zone_in_use.dart`) reads the limit table, the rule table and the units and says which: the zone still has limits, a rule names it, N units are in it — or none of these, and then the Central holds a unit this tablet does not show ("Sincronizar com a placa"). A removed (`retired`) unit is not counted in a zone and does not block its delete; it is still listed under the label it carries, marked "removido", so it can be unticked; when a label is deleted the tablet clears it from the rows that carried it, as the Central does.
+
+**Limites dos sensores — list and editor (2026-12-02).** The tab is the list only (zones, each with its units). A zone or a unit opens on its own screen (`_LimitEditorPage`, back arrow): the limit cards and "Salvar na Central" first, then the fire notice, the readings of the zone's units or the unit's chart. Nothing is sent while the −/+ are tapped: only "Salvar na Central" sends `SET_LIMIT`.
+
+**A save never stays on "Enviando à Central…" (2026-12-02).** `SET_LIMIT` / `SET_RULE` / `SET_ACTION` are acknowledged frames the downlink repeats until the Central's ACK. The table that confirms them is not acknowledged: when it does not come back the tablet asks for it again (`GET_LIMITS` / `GET_RULES` / `GET_ACTIONS`) every 5 s, three times, and only then; after that the line says "A Central aceitou, mas não devolveu a tabela para conferir" and Salvar is free again (a table that arrives late still confirms). For limits, 6 s after the table a unit whose `PENDING_LIMITS` flag was never raised counts as holding them (the Central raises the flag in the same breath as the table), so "enviando aos detectores (0 de N)" ends.
+
+**Rules and actions are locked during a fire alarm (2026-12-02).** While a detector is held in a fire alarm (`fireAlarmActiveProvider`: latched, not `SOUNDER_ON`, not retired) `configWriteBlockProvider` makes "O que acontece" and "Ações" read-only with "Há alarme de incêndio ativo…"; a limit warning or a siren that is only sounding does not lock. Enforced by the app only: the Central still takes a `SET_RULE` from another client. With a limit warning raised and a limit rule present the tab says that a changed rule takes effect at the next warning (a rule fires when a warning starts).
 
 **Dedupe.** EVENTs: exact, persistent, by `(deviceMac, devSeq)` in `DeviceEvents` (absorbs 60 s F_RETX re-announcements and journal replays; `retx: true` recorded in detail when it does get through as a new DEV_SEQ). Non-events: `(srcMac, msgId)` in a 30 s map. Replay (nonce counters not increasing within a boot) is dropped before dedupe and produces **no** diagnostic row (the `errorKind` comment lists `replay` but it is never written).
 
@@ -552,6 +566,70 @@ Every short message that answers an action — "Nome atualizado.", "Sub ID copia
 
 - **Links are one `Path` off the web.** Since 2026-11-18 the map's painter drew every link as a list of points (`drawPoints`), because `drawPath` leaks native memory on the web (CanvasKit, Flutter 3.41.7). On the tablet that made every one of a link's 24 pieces its own stroke — blurred, for the glow — on every frame, and Rede became too slow to touch. `_MeshGraphPainter._stroke` now uses the point list on the web only (`kIsWeb`) and one `Path` everywhere else, as before 2026-11-18. Not measured on the tablet yet when written.
 - **The sleeping moon does not move.** `DeviceSleepingMoon` is a still icon (moon + two small z): the animation — one controller running for ever per sleeping detector, the web leak's first cause — is gone.
+
+### Configuração do sistema — O que acontece e Ações (2026-12-01, protocol 3.18)
+
+Phase 4 brief §9.3, §9.4, §9.8, §9.10, §9.12, §9.13; protocol §14.3–§14.13, §7.3 `OUT_STATE`. **Written
+2026-12-01, tested with fakes only — not run against a board, not run on a tablet.** Central build only
+(the drawer item is behind `AppConfig.isCentral`); the phone / web side is not built.
+
+- **Codec** — `domain/safr/safr_rule_payloads.dart` (a `part` of `safr_v2_payloads.dart`): `SafrSelector` (7 bytes),
+  `SafrCondition` (`SafrTimeCondition` / `SafrReadingCondition`, 10 bytes), `SafrRule` (68 bytes; `problem` says why
+  the board would refuse it with `DETAIL 0x04`, so the editor never offers it), `SafrRuleTablePayload` (0x17),
+  `SafrAction` + `SafrActionTablePayload` (0x1B), `SafrRuleEventPayload` (0x1C), the ARGS of `SET_RULE` / `DEL_RULE` /
+  `GET_RULES` / `SET_ACTION` / `DEL_ACTION` / `GET_ACTIONS` and of `SOUND` (read by the console only — the tablet does
+  not send `SOUND` in this step). `SafrHeartbeatPayload.outState` (byte 24). `SafrCaps.hasSounder`. The 68-byte
+  cross-check vector shared with the firmware's host test is in `test/safr/safr_v318_rules_test.dart`.
+- **Domain** — `domain/rules/cause_rules.dart`, pure: `RuleTable` / `ActionTable` (unknown until the Central sent
+  one), the two built-in actions as constants (`actionEvacuate` 1, `actionAlert` 2 — never from the table),
+  `ruleOutputs` (the units a rule acts on, resolved as the board does: sounder, not retired, mains for "enquanto
+  durar"), `ruleCauseHits`, `ruleFaults` (a rule naming a missing zone / unit / action / sensor), the editor's
+  normalisers (`ruleWithCause`, `ruleWithDuration`), the two templates, every word the screens say, and
+  `ruleEventWords` (the history line of a `RULE_EVENT`).
+- **Link** — `SafrDownlink.sendSetRule` / `sendDelRule` / `sendGetRules` / `sendSetAction` / `sendDelAction` /
+  `sendGetActions`. On link-up, after `GET_LIMITS`: `GET_ACTIONS`, then `GET_RULES` (also on "Sincronizar com a
+  placa"). The ingest mirrors `RULE_TABLE` and `ACTION_TABLE` whole on their last page (`CauseRules`, `RuleActions`,
+  reference §3.6.1) and writes each `RULE_EVENT` as one row of the event history.
+- **Providers** — `application/cause_rules_provider.dart`: `ruleTableProvider`, `actionTableProvider`,
+  `ruleUnitsProvider`, the saves of the session (`ruleSaveProvider`, `actionSaveProvider`: the board's ACK is only
+  the answer to the call — a rule or an action is "Confirmado pela Central" when the table that comes back holds
+  exactly it; an ACK with no table asks for the table once, 5 s later; every change writes an audit row
+  `rule_set` / `rule_delete` / `action_set` / `action_delete`), and `dryRunProvider`.
+  `application/rules_view_provider.dart`: the drafts (what was typed and not sent — memory only, for as long as
+  the screen is open), the selection, `configWriteBlockProvider` (why nothing can be changed) and the rows the
+  widgets draw (`ruleRowsProvider`, `actionRowsProvider`).
+- **A Central that never answers** `GET_RULES` / `GET_ACTIONS` has no REV stored: both tabs say "a Central precisa
+  do firmware novo (protocolo 3.18)" and offer nothing — never an empty list. Link down: everything is shown,
+  read-only, with the reason.
+- **O que acontece** (`RulesTab`, `rule_views.dart`, `rule_editor.dart`) — the safety-floor note with this step's
+  truth (no fire rule switched on → the Central sounds every siren on any fire alarm; with fire rules they decide;
+  with the Central off nothing sounds yet); Frases (a card per rule: QUANDO … em … / SE … / ENTÃO … → ação
+  [duração], its switch — which sends at once, only the switch —, its status, how many sirens it reaches, "Testar
+  sem som"; a rule that names something gone shows the fault in red); Matriz (rows = rules, columns = every unit
+  with a sounder with its 3D model; the cell says the action, "· SE" when conditioned; dashed = not on the Central
+  yet; grey = rule off; "Acionada por" counts the switched-on rules per output and flags one with none; no PDF
+  export); Mapa (units by zone; a tap shows what the unit triggers and, when it has a sounder, who triggers it — a
+  bench devkit is both). The editor is beside the list from 1000 px and takes the list's place under it, with
+  "Voltar às regras" — never a dialog, and no drop-down menu: every choice is a button, a tick or a −/+ stepper.
+  The tablet chooses the RULE_ID (one above the highest); 32 rules at most. Templates add drafts; nothing is sent
+  until "Salvar na Central" / "Salvar tudo na Central". "Apagar regra" asks for a second tap.
+- **Ações** (`ActionsTab`) — DO SISTEMA (the two built-in actions, locked) and CRIADAS POR VOCÊ; name (≤ 32 bytes
+  of UTF-8, enforced while typing), Sirene, sound (Alerta contínuo · Bipe curto; Evacuação never for a user
+  action), duration (até o RESET · 10 s · 30 s · 2 min · 5 min), "Usada em", "Apagar" disabled while a rule on the
+  Central names it. The tablet chooses the id (≥ 16, one above the highest); 16 at most.
+- **"Testar sem som"** is the dry run of protocol §14.7: the tablet resolves the outputs itself and sends
+  `IDENTIFY` to each through the same command path as "Identificar" (`deviceCommandProvider`), so each unit's LED on
+  screen starts its blue blink on the unit's own ACK. Nothing sounds. On the Ações tab it goes to every siren
+  (an action is not tied to one). It asks for no PIN.
+- **"Tocando"** — `MeshDevices.sounderMode` ← HEARTBEAT `OUT_STATE` bits 4–6 → `TopologyNode.soundingWord` →
+  `SounderPill` ("Tocando: evacuação / alerta / bipe") on the Dispositivos card, the Dispositivo screen and the
+  device rows of these tabs, only while the unit is heard. Nothing else ever says a unit is sounding. Bits 0–3 of
+  the same byte overwrite the unit's limit warnings (a lost ALERT appears, a lost OK goes).
+- **PIN** — changing asks for the Master / Nível 4 PIN once while the screen is open (`configEditorRoleProvider`),
+  as Limites dos sensores does; viewing and the dry run ask for nothing.
+- **Not built in this step:** the Matriz PDF export; the Vínculos section of the Dispositivo screen and the
+  Mapa's link to it; the "real test" of §14.7 (`SOUND {3, 5}`); the emergency button as a cause; "confirmação por 2
+  detectores"; the phone / web side and the MQTT mirror of the two tables.
 
 ## 9. Tests and tools
 

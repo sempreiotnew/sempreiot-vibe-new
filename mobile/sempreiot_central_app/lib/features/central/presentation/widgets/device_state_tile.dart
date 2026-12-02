@@ -14,11 +14,12 @@ import 'device_traffic_ripple.dart';
 
 /// What a held alarm's tile says under the unit: why, for a heat alarm
 /// ("Calor — 58 °C", "Calor — subida rápida, 41 °C" — the reading of the
-/// EVENT that fired it), else "em alarme" and since when.
+/// EVENT that fired it) and for a siren that was told to sound ("Sirene
+/// acionada"), else "em alarme" and since when.
 String alarmStatusText({int? code, int? tempTenths, DateTime? since}) {
   final heat = code == null
       ? null
-      : heatAlarmWords(SafrEventCode.fromWire(code), tempTenths);
+      : alarmCauseWords(SafrEventCode.fromWire(code), tempTenths);
   if (heat != null) return heat;
   return since == null ? 'em alarme' : 'em alarme · ${relativeTime(since)}';
 }

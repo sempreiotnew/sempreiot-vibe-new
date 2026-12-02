@@ -75,12 +75,21 @@ enum SafrMsgType {
   /// per page set, serial only.
   labelTable(0x16),
 
+  /// v3.18 (spec §14.4): the board's rule table, paged, serial only.
+  ruleTable(0x17),
+
   /// v3.14 (spec §7.17): a mains unit that had no path to the central
   /// says, once it is back, how long, how it began and what it took.
   outageReport(0x19),
 
   /// v3.17 (spec §15.3): the board's sensor-limit table, paged, serial only.
   limitTable(0x1A),
+
+  /// v3.18 (spec §14.11): the board's user actions, paged, serial only.
+  actionTable(0x1B),
+
+  /// v3.18 (spec §14.12): what the board did with a rule, serial only.
+  ruleEvent(0x1C),
   unknown(0x00);
 
   const SafrMsgType(this.wire);
@@ -308,6 +317,9 @@ SafrWireFrame parseSafrWireFrame(
     SafrMsgType.labelTable => SafrLabelTablePayload.parse(plaintext),
     SafrMsgType.outageReport => SafrOutageReportPayload.parse(plaintext),
     SafrMsgType.limitTable => SafrLimitTablePayload.parse(plaintext),
+    SafrMsgType.ruleTable => SafrRuleTablePayload.parse(plaintext),
+    SafrMsgType.actionTable => SafrActionTablePayload.parse(plaintext),
+    SafrMsgType.ruleEvent => SafrRuleEventPayload.parse(plaintext),
     SafrMsgType.unknown => SafrUnknownPayload(plaintext),
   };
 

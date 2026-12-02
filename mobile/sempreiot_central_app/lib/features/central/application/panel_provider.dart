@@ -79,6 +79,7 @@ String _eventWords(SafrEventCode code,
       SafrEventCode.heatRiseAlarm =>
         _uncapitalized(heatAlarmWords(code, tempTenths)!),
       SafrEventCode.sensorWet => _uncapitalized(sensorWetWords),
+      SafrEventCode.sounderOn => _uncapitalized(sounderOnWords),
       SafrEventCode.smokeRising => 'pré-alarme (fumaça subindo)',
       SafrEventCode.manualTest => 'teste manual',
       SafrEventCode.tamper => 'tamper aberto',

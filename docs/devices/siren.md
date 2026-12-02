@@ -4,10 +4,12 @@ _2026-09-28. Product page: what this unit is, what it does today, what it will d
 specified. Family page: `node.md` (everything an AC device does is inherited from there). Catalogue:
 `docs/sempreiot-system-reference.md` §2.1. The reference wins on conflict._
 
-**Status in one line:** a `SIOT-SIREN-01` unit is a **node** with no siren behaviour yet. Stamped with
-`tools/flash.sh node <port> --model SIOT-SIREN-01`, it joins the mesh, relays, parents leafs and answers
-the walk test exactly like the bench node. The sounder, `COMMAND SOUND` and "sound on any overheard
-alarm" are the `siot_siren` feature, planned (reference rows 5.2, 5.6).
+**Status in one line (2026-12-01, protocol v3.18 — written, not run on units):** a `SIOT-SIREN-01`
+unit is a **node** that obeys `COMMAND SOUND`, `SILENCE` and `RESET` (`features/siot_siren`) and says
+what its sounder is doing in every heartbeat. There is **no siren hardware and no output pin yet**: the
+unit keeps the sounder state and reports it, and drives nothing. Until the PCB exists every bench devkit
+(`SIOT-NODE-01`, `0x02FF`) behaves as a siren too. "Sound on any overheard alarm" (the floor with the
+Central dead) is **not built** — it needs the root's reflector (protocol §14.9).
 
 ---
 
@@ -50,12 +52,18 @@ board does), not a leaf (never sleeps).
 |---|---|---|
 | 2.2–2.5 | Mesh, failover, uplink / downlink | as the node |
 | 2.7 | Parent role for leafs | as the node (`features/siot_leafmgr`) |
-| 5.2 | `SILENCE` / `RESET` | acknowledged, no sounder to act on |
+| 5.2 | `SILENCE` / `RESET` | stop the sounder (`SILENCE` keeps the alarm latched) |
+| 5.2 | In alarm while told to sound *(protocol 3.19, 2026-12-02)* | a `SOUND` that starts evacuate or alert (any duration, never the test chirp) makes the siren a unit **in alarm**: EVENT ALARM `SOUNDER_ON` (`0x13`), LED red blink 500 ms / 500 ms, "em alarme — Sirene acionada" on the tablet. It stays in alarm after the sound ends or is silenced; only its own `RESET` (Rearmar / Rearmar tudo) clears it. Never a fire cause for the rules. Rearmed while its cause is still there (the detector still in alarm, the limit warning still raised), the board sounds it again 5 s later (protocol §14.10 item 10); `SILENCE` quiets it without that |
+| 5.6 | `COMMAND SOUND {MODE, T}` | `1` evacuate (temporal-3: three 0.5 s pulses 0.5 s apart, 1.5 s off), `2` alert (on), `3` chirp (0.1 s every 2 s), `0` off; `T` seconds, `0` = until told to stop. While it evacuates until the rearme another mode is acknowledged and ignored. A restart starts silent. The state rides the heartbeat (`OUT_STATE` bits 4–6) and one extra heartbeat goes at once on every change |
 | 5.3 | Test button | `MANUAL_TEST` walk test, survey without a path |
 | 5.4 | `IDENTIFY` | blue blink |
 | 7.1 | Rename / retire / replace / decommission | as the node |
 
-## 5. Planned behaviour — the `siot_siren` feature (reference rows 5.2, 5.6)
+## 5. Planned behaviour — what `siot_siren` does not do yet (reference rows 5.2, 5.6)
+
+_Built 2026-12-01: `COMMAND SOUND` (protocol §7.6, §14.13) and `SILENCE` / `RESET` on the sounder. The rows
+below are what is left: the driver of a real sounder (the pin is one optional `sounder` entry in
+`tools/pinmap/pinmap.yaml`, active high, on / off only), sounding on an overheard alarm, supervision._
 
 | Ref | Function | What the feature adds | Spec |
 |---|---|---|---|
@@ -85,5 +93,5 @@ flash root / off child · blue / cyan traffic pulses · red blink (500 ms on / 5
 ## 8. Where it lives
 
 Image `firmware/apps/node`; pin map `tools/pinmap/pinmap.yaml` (`SIOT-SIREN-01`, family node); feature
-`firmware/components/features/siot_siren/` (not yet). Specs: reference §2.1, rows 5.2 / 5.6 / 5.8;
+`firmware/components/features/siot_siren/` (2026-12-01). Specs: reference §2.1, rows 5.2 / 5.6 / 5.8;
 blueprint §6, §7; spec §7.1.4, §7.6.
