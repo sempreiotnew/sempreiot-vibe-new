@@ -2531,6 +2531,10 @@ or by a change of the rule — the tablet did that itself.
 That each unit **took** it is its own ACK to the `SOUND` (which the board passes to the tablet like
 every ACK) and its `OUT_STATE`.
 
+`RULE_EVENT` carries no reading. The board hands a unit's EVENT to the tablet before it queues it for
+the rules (§14.6), so the tablet's line of a limit rule takes the reading — and the limit — from that
+EVENT, already stored *(app, 2026-12-03)*; when the EVENT never reached the tablet the line has no number.
+
 ### 14.13 The sounder on the unit *(v3.18)*
 
 - **Who has one:** the unit's image runs the sounder feature and adds `CAPS` bit 3 when its PRODUCT
@@ -2669,6 +2673,10 @@ On the full-resolution reading, never by the central:
 
 - A unit is "Temperatura alta / baixa", "Umidade alta / baixa" from the last of these codes it raised
   until the OK with the same code. **Never shown as an alarm, never latched, no RESET needed.**
+- The EVENT carries the reading, never the limit. The tablet's event history adds the limit from its own
+  copy of the table — the unit's own entry, else its zone's — kept with the line when the event arrives,
+  and only when the unit's `PENDING_LIMITS` is clear and the reading agrees with it *(app, 2026-12-03;
+  reference §3.6.1 `DeviceEvents`)*. Nothing changed on the wire.
 - An older central shows the four codes as unknown ALERTs and the OK as a status line.
 - A rule whose cause is one of these events ("QUANDO temperatura alta em …") is a `LIMIT` rule of §14
   *(v3.18)*. The unit also carries its active warnings in `OUT_STATE` (§7.3), and the central takes

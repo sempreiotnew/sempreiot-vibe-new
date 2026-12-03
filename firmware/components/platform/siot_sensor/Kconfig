@@ -55,4 +55,19 @@ menu "SempreIoT sensors (siot_sensor)"
             feeds the sensor 3.3 V; THE FINAL PRODUCT IS 1800
             (docs/ota/before-production.md).
 
+    config SIOT_SENSOR_BUS_DIAG
+        bool "HDC2080 bus check at every start + one log line per reading (BENCH ONLY)"
+        depends on !SIOT_SENSOR_MOCK
+        default n
+        help
+            For the first boards with the sensor at 1.8 V behind the level
+            shifter: at every start the driver checks the idle lines with the
+            shifter closed and open, probes the sensor with the shifter closed
+            (it must not answer), finds how long after the enable it answers,
+            scans the bus, reads the configuration back and samples the
+            interrupt wire ("DIAG n/6" lines); then one line per reading.
+            When the sensor only answers with a longer wait after the enable,
+            this build keeps that wait. Built by `build.sh node --sensor-1v8`;
+            never in a product image (docs/ota/before-production.md item 16).
+
 endmenu

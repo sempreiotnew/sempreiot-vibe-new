@@ -115,6 +115,10 @@ grep -q '^#define SIOT_PATH_BENCH_TIMES 1' "$FW_DIR/components/net/siot_link/inc
     && RELAXED+=("item 12 node: a build that is deaf to the central exists (CONFIG_SIOT_BENCH_BOARD_DEAF; delete apps/node/build-deaf)")
 compgen -G "$FW_DIR/apps/node/build-mock*" > /dev/null \
     && RELAXED+=("item 13 node: a build with scripted temperature / humidity exists (delete apps/node/build-mock*)")
+{ grep -qs '^CONFIG_SIOT_SENSOR_BUS_DIAG=y' "$FW_DIR/apps/node/sdkconfig" "$FW_DIR/apps/node/sdkconfig.defaults" \
+      "$FW_DIR/apps/leaf/sdkconfig" "$FW_DIR/apps/leaf/sdkconfig.defaults" \
+    || [[ -d "$FW_DIR/apps/node/build-1v8" ]]; } \
+    && RELAXED+=("item 16 node: a build with the HDC2080 bus check exists (CONFIG_SIOT_SENSOR_BUS_DIAG; delete apps/node/build-1v8)")
 for app in node leaf; do
     cfg="$FW_DIR/apps/$app/sdkconfig"
     grep -q '^CONFIG_SIOT_FEATURE_SENSING=y' "$cfg" || continue

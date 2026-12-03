@@ -393,6 +393,14 @@ Two ways to make the bench behave like the product:
    then makes the sensor stop answering, exactly as on the product. Check first that the sensor
    board accepts 1.8 V (the chip does; some breakouts carry their own regulator or 3.3 V pull-ups).
 
+**First detector PCB at 1.8 V (2026-12-03).** `firmware/build.sh node --sensor-1v8` builds the node
+for it: supply taken as 1800 mV, and a bus check at every start — `DIAG 1/6` … `6/6` in the log: the
+idle lines with the shifter closed and open, a probe with the shifter closed (the sensor must not
+answer), the wait the sensor needs after the enable (1 / 10 / 50 ms), a bus scan, the registers read
+back and the interrupt wire sampled 50 times — then one line per reading. The last step is the bench
+answer to H2: an idle wire that reads low or flickers is a 1.8 V high the ESP32 does not accept. Bench
+only (`docs/ota/before-production.md` item 16). Not yet run on the board.
+
 What stays for the first final board whatever is done now: the interrupt wire at 1.8 V on the shared
 net (H1, H2), and the temperature offset inside the real enclosure.
 
