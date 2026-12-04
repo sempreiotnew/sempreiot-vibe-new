@@ -66,8 +66,6 @@ menu "SempreIoT sensors (siot_sensor)"
             (it must not answer), finds how long after the enable it answers,
             scans the bus, reads the configuration back and samples the
             interrupt wire ("DIAG n/6" lines); then one line per reading.
-            The status LED fades magenta once, for 1 s, when the sensor gives
-            three good readings in a row (after a start, and after a fault).
             When the sensor only answers with a longer wait after the enable,
             this build keeps that wait. Built by `build.sh node --sensor-1v8`;
             never in a product image (docs/ota/before-production.md item 16).

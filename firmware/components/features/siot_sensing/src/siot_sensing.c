@@ -16,7 +16,6 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
-#include "siot_evbus.h"
 #include "siot_netcore.h"
 #include "siot_safr.h"
 #include "siot_sensing_limits.h"
@@ -238,31 +237,6 @@ static void watch_int_pin(void)
     }
 }
 
-#if CONFIG_SIOT_SENSOR_BUS_DIAG
-/* BENCH ONLY (docs/ota/before-production.md item 16): tell the LED that the
- * sensor works — SIOT_EVT_SENSOR_OK, one magenta fade of 1 s — once after a
- * start and again each time the sensor answers after a fault. "Works" = three
- * readings in a row that arrived and are not a register's end value (a data
- * line stuck low reads −40.5 °C / 0 %, stuck high 124.5 °C / 100 %). */
-#define OK_CUE_READINGS 3
-
-static void bench_ok_cue(uint32_t acts, const siot_sensor_env_t *e)
-{
-    static uint8_t s_good;
-    static bool    s_shown;
-    if (acts & (SIOT_SENSE_ACT_FAULT_SET | SIOT_SENSE_ACT_FAULT_CLEAR)) s_shown = false;
-    if (!e->ok || e->temp_c100 <= -4000 || e->temp_c100 >= 12400) {
-        s_good = 0;
-        return;
-    }
-    if (s_good < OK_CUE_READINGS) s_good++;
-    if (s_good < OK_CUE_READINGS || s_shown || siot_sensing_rules_fault(&s_rules)) return;
-    s_shown = true;
-    ESP_LOGW(TAG, "BENCH: the HDC2080 works (%d good readings in a row): magenta fade", OK_CUE_READINGS);
-    siot_evbus_post(SIOT_EVT_SENSOR_OK, NULL, 0);
-}
-#endif
-
 static void sensing_task(void *arg)
 {
     (void)arg;
@@ -295,9 +269,6 @@ static void sensing_task(void *arg)
         if (lacts) limits_act(lacts, &e);
 
         watch_int_pin();
-#if CONFIG_SIOT_SENSOR_BUS_DIAG
-        bench_ok_cue(acts, &e);
-#endif
 #if CONFIG_SIOT_SENSING_DTR_TEST
         if (e.ok && t - last_arm >= REARM_EVERY_S) {
             last_arm = t;

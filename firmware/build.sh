@@ -27,8 +27,7 @@
 #   --sensor-1v8     node only, BENCH ONLY: a node for the detector PCB with the HDC2080 at
 #                    1.8 V behind the level shifter (sdkconfig.1v8, before-production item 16):
 #                    supply 1800 mV, a bus check at every start ("DIAG n/6") and one log line
-#                    per reading; the LED fades magenta for 1 s when the sensor works.
-#                    Flash it with
+#                    per reading. Flash it with
 #                    BUILD_DIR=build-1v8 tools/flash.sh node <port> --model SIOT-SMOKE-AC-01
 #
 # Each variant builds in its own directory, so switching is just another call:

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sempreiot_central_app/core/database/app_database.dart';
 import 'package:sempreiot_central_app/features/central/application/safr_ingest_provider.dart';
 import 'package:sempreiot_central_app/features/central/domain/safr/safr_encoder.dart';
+import 'package:sempreiot_central_app/features/central/application/central_mirror_codec.dart';
 import 'package:sempreiot_central_app/features/central/application/device_led_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/safr_traffic_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/topology_provider.dart';
@@ -56,13 +58,15 @@ void main() {
     engine.onTick(t);
   }
 
-  SafrTrafficTick up(String mac, SafrMsgType type, {SafrEventCode? code}) =>
+  SafrTrafficTick up(String mac, SafrMsgType type,
+          {SafrEventCode? code, bool reading = false}) =>
       SafrTrafficTick(
         mac: mac,
         direction: SafrTrafficDirection.uplink,
         severity: 0,
         msgType: type,
         eventCode: code,
+        reading: reading,
       );
 
   SafrTrafficTick ackDown(String mac) => SafrTrafficTick(
@@ -92,6 +96,65 @@ void main() {
   tearDown(() {
     engine.dispose();
     traffic.close();
+  });
+
+  group('measurement sent: magenta fade 1 s', () {
+    double duty(String mac, int ms) {
+      now = DateTime(2026, 1, 1).add(Duration(milliseconds: ms));
+      return engine.look(find(mac)).intensity;
+    }
+
+    test('a HEARTBEAT with a reading: blue tick, then the fade', () {
+      tickAt(0, up(childMac, SafrMsgType.heartbeat, reading: true));
+      expect(at(childMac, 50), LedColor.blue);
+      // 100 ms tick, then 1000 ms of magenta: up to full at the middle.
+      expect(at(childMac, 110), LedColor.magenta);
+      expect(duty(childMac, 110), closeTo(0.1, 1e-9));
+      expect(duty(childMac, 100 + 475), 1.0);
+      expect(duty(childMac, 100 + 525), 1.0);
+      expect(duty(childMac, 100 + 975), closeTo(0.1, 1e-9));
+      expect(at(childMac, 100 + 975), LedColor.magenta);
+      expect(at(childMac, 1150), isNull);
+    });
+
+    test('no reading in the HEARTBEAT: the tick alone', () {
+      tickAt(0, up(childMac, SafrMsgType.heartbeat));
+      expect(at(childMac, 50), LedColor.blue);
+      expect(at(childMac, 150), isNull);
+      expect(at(childMac, 600), isNull);
+    });
+
+    test('the board relaying it shows its tick only', () {
+      tickAt(0, up(childMac, SafrMsgType.heartbeat, reading: true));
+      expect(at(boardMac, 50), LedColor.blue);
+      expect(at(boardMac, 600), isNull);
+    });
+
+    test('a battery unit does not fade: blue, cyan, dark', () {
+      tickAt(0, up(leafMac, SafrMsgType.heartbeat, reading: true));
+      expect(at(leafMac, 250), LedColor.blue);
+      expect(at(leafMac, 750), LedColor.cyan);
+      expect(at(leafMac, 1100), isNull);
+    });
+
+    test('the phones get it: the mirror carries "has a measurement"', () {
+      final t0 = DateTime(2026, 1, 1);
+      final sent = encodeMirrorFrames(seq: 1, t0: t0, ticks: [
+        (offsetMs: 0, tick: up(childMac, SafrMsgType.heartbeat, reading: true)),
+        (offsetMs: 5, tick: up(rootMac, SafrMsgType.heartbeat)),
+      ]);
+      final ticks = decodeMirrorFrames(sent)!.ticks;
+      expect(ticks[0].tick.reading, isTrue);
+      expect(ticks[1].tick.reading, isFalse);
+      // A tick without a measurement is the nine elements it always was.
+      expect(((jsonDecode(sent) as Map)['ticks'] as List)[1], hasLength(9));
+    });
+
+    test('an EVENT never fades, whatever it carries', () {
+      tickAt(0, up(childMac, SafrMsgType.event, reading: true));
+      expect(at(childMac, 250), LedColor.blue);
+      expect(at(childMac, 600), isNull);
+    });
   });
 
   test('a HEARTBEAT is a 100 ms blue tick on the unit and on the board', () {
@@ -452,7 +515,7 @@ void main() {
       final ingest = SafrIngestService(
         db: db,
         onTraffic: (mac, severity, parentMac, msgType, eventCode, uptimeS,
-            bootCtr, _) {
+            bootCtr, _, reading) {
           final tick = SafrTrafficTick(
             mac: mac,
             direction: SafrTrafficDirection.uplink,
@@ -461,6 +524,7 @@ void main() {
             msgType: msgType,
             eventCode: eventCode,
             uptimeS: uptimeS,
+            reading: reading,
           );
           ticks.add(tick);
           engine.onTick(tick);
@@ -618,7 +682,7 @@ void main() {
         db: db,
         onAckRequired: (f) async => toAck.add(f),
         onTraffic: (mac, severity, parentMac, msgType, eventCode, uptimeS,
-            bootCtr, _) {
+            bootCtr, _, reading) {
           final tick = SafrTrafficTick(
             mac: mac,
             direction: SafrTrafficDirection.uplink,
@@ -627,6 +691,7 @@ void main() {
             msgType: msgType,
             eventCode: eventCode,
             uptimeS: uptimeS,
+            reading: reading,
           );
           ticks.add(tick);
           engine.onTick(tick);

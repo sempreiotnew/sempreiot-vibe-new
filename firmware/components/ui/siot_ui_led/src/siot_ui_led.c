@@ -23,7 +23,7 @@ static const char *TAG = "siot_ui_led";
 #define BREATHE_PERIOD_TICKS   60   /* 3 s up and down */
 #define BREATHE_MAX_DUTY       64   /* ≤ 25 %: visible, not glaring, negligible current */
 
-#define FADE_PERIOD_TICKS      (SIOT_LED_SENSOR_OK_MS / LED_TICK_MS) /* one fade = the whole pulse */
+#define FADE_PERIOD_TICKS      (SIOT_LED_READING_MS / LED_TICK_MS) /* one fade = the whole pulse */
 
 typedef struct { siot_led_pattern_t pattern; uint32_t ticks; } pulse_t;
 
@@ -293,8 +293,8 @@ static void on_event(siot_evt_id_t id, const void *data, void *ctx)
     case SIOT_EVT_ACK_RECEIVED: /* the tablet confirmed a frame this unit sent */
         siot_ui_led_pulse(SIOT_LED_CYAN_SOLID, SIOT_LED_MSG_MS, false);
         break;
-    case SIOT_EVT_SENSOR_OK: /* bench build only: the HDC2080 gives good readings */
-        siot_ui_led_pulse(SIOT_LED_MAGENTA_FADE, SIOT_LED_SENSOR_OK_MS, false);
+    case SIOT_EVT_READING_TX: /* a HEARTBEAT with this unit's measurement left for the central */
+        siot_ui_led_pulse(SIOT_LED_MAGENTA_FADE, SIOT_LED_READING_MS, false);
         break;
     case SIOT_EVT_SURVEY_HEARD: /* passive unit: colour of the probe it heard */
         siot_ui_led_set(rssi_pattern(((const siot_evt_rssi_t *)data)->rssi), SIOT_LED_SURVEY_HEARD_MS);

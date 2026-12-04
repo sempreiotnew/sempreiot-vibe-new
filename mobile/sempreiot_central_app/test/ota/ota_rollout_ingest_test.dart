@@ -39,7 +39,7 @@ void main() {
       onOtaRolloutEvent: events.add,
       onAckRequired: (f) async => acked.add(f),
       onAckReceived: (ack, _) => confirmed.add(ack),
-      onTraffic: (mac, severity, parentMac, msgType, eventCode, uptimeS, _, __) =>
+      onTraffic: (mac, severity, parentMac, msgType, eventCode, uptimeS, _, __, ___) =>
           traffic.add((mac, msgType)),
     );
   });

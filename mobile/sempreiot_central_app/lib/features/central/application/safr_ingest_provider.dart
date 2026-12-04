@@ -91,7 +91,8 @@ class SafrIngestService {
       SafrEventCode? eventCode,
       int? uptimeS,
       int bootCtr,
-      int? boardRssi)? onTraffic;
+      int? boardRssi,
+      bool reading)? onTraffic;
 
   /// A frame whose header SYSTEM_ID is not ours (spec §3.1 "neighbouring
   /// system"). Null = ours again (a valid frame arrived). Feeds the
@@ -186,6 +187,10 @@ class SafrIngestService {
       frame.payload is SafrHeartbeatPayload
           ? (frame.payload as SafrHeartbeatPayload).boardRssi
           : null,
+      switch (frame.payload) {
+        SafrHeartbeatPayload p => p.tempTenths != null || p.humidityPct != null,
+        _ => false,
+      },
     );
 
     if (frame.msgType == SafrMsgType.ack && frame.payload is SafrAckPayload) {
@@ -1215,7 +1220,7 @@ final safrIngestProvider = Provider<SafrIngestService>((ref) {
         ref.read(limitSaveProvider.notifier).pendingLimitsChanged(mac, pending),
     onJournalData: downlink.handleJournalData,
     onTraffic: (mac, severity, parentMac, msgType, eventCode, uptimeS, bootCtr,
-            boardRssi) =>
+            boardRssi, reading) =>
         traffic.emit(SafrTrafficTick(
       mac: mac,
       direction: SafrTrafficDirection.uplink,
@@ -1226,6 +1231,7 @@ final safrIngestProvider = Provider<SafrIngestService>((ref) {
       uptimeS: uptimeS,
       bootCtr: bootCtr,
       boardRssi: boardRssi,
+      reading: reading,
     )),
   );
 

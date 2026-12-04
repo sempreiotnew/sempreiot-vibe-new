@@ -82,6 +82,7 @@ What the LED tells you after that (one language for every unit):
 | off | also: online and the board is reachable, this unit is a child of the mesh (press TEST: a walk test with the board, a survey without it) |
 | magenta flash every 5 s | the board itself, serving |
 | short blue ticks | this unit sent a frame that can reach the tablet (only once the board is reachable) |
+| magenta **fade** for 1 s, after a blue tick | this unit sent its temperature / humidity to the central (mains units with a sensor, every 15 s); no fade = its sensor is not answering |
 | blue blink for 1 s | survey: this unit heard a neighbour's probe and answered (§5) |
 | green / yellow / red solid for 3 s | survey verdict on the unit whose TEST you pressed (§5) |
 | blue blink for N s | "Piscar" from the tablet (identify) |

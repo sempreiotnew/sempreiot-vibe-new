@@ -61,7 +61,7 @@ typedef enum {
     SIOT_EVT_SURVEY_HEARD,      /* siot_evt_rssi_t         passive unit: a probe arrived at this RSSI */
     SIOT_EVT_SURVEY_ANSWER,     /* siot_evt_rssi_t         emitter: one unit answered, link RSSI */
     SIOT_EVT_SURVEY_START,      /* -                       emitter: window open, TEST locked, LED dark */
-    SIOT_EVT_SENSOR_OK,         /* -                       BENCH: the HDC2080 gives good readings (siot_sensing, bus-check build) */
+    SIOT_EVT_READING_TX,        /* -                       netcore: a HEARTBEAT of this unit carrying a temperature / humidity left for the central */
     SIOT_EVT_MAX
 } siot_evt_id_t;
 

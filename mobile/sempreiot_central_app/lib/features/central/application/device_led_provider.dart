@@ -19,6 +19,11 @@ import 'topology_provider.dart';
 ///    pulse when it relays someone else's frame;
 ///  * the board pulses for its own frames AND for every frame it relays,
 ///    up to the tablet or down into the mesh;
+///  * a mains unit fades magenta for 1 s (2026-12-04) after the blue tick
+///    of each HEARTBEAT of its own that carries a temperature or a humidity:
+///    "a measurement left for the central" (siot_netcore.c
+///    `SIOT_EVT_READING_TX`). No reading in the heartbeat (no sensor, or it
+///    does not answer) = the tick alone. Never on a leaf, never on the board;
 ///  * a COMMAND of the tablet: the board pulses as it relays it down; the
 ///    unit's own ACK of it (siot_netcore.c ACKs every command, and the
 ///    board relays that ACK up — safr_downlink_provider `deliveries`) is a
@@ -66,9 +71,7 @@ import 'topology_provider.dart';
 /// setup, and the white "finding the network" of an offline unit (offline
 /// keeps the app's red look). The one place that knows a unit is in setup
 /// is the provisioning wizard, on its network: it draws the white blink and
-/// the white breathe itself (`ledSetupLook`, `SetupDevicePreview`). Not shown
-/// either: the bench build's magenta fade of 1 s ("the HDC2080 works",
-/// firmware `SIOT_EVT_SENSOR_OK`, bus-check build only) — no frame says it. Pulses reach the screen after the frame's trip
+/// the white breathe itself (`ledSetupLook`, `SetupDevicePreview`). Pulses reach the screen after the frame's trip
 /// through the mesh and the USB — same order and duration, a little late.
 ///
 /// On a user's phone viewing a central (central mirror,
@@ -187,6 +190,12 @@ class DeviceLedEngine extends ChangeNotifier {
         }
       } else {
         _tx(tick.mac, tick.msgType, now);
+        // The heartbeat carried the unit's measurement: magenta fade behind
+        // its tick (siot_ui_led.c `SIOT_EVT_READING_TX`).
+        if (tick.msgType == SafrMsgType.heartbeat && tick.reading) {
+          _led(tick.mac)
+              .pulse(LedColor.magenta, ledReadingMs, now, fade: true);
+        }
       }
       // The board relays every uplink frame to the tablet (its own ones
       // were already counted as the origin's).

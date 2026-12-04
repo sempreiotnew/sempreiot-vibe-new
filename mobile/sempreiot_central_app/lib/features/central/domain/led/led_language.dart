@@ -16,6 +16,14 @@ const ledTickMs = 100;
 /// `SIOT_LED_MSG_MS` — EVENT / ACK / COMMAND / TIME_SYNC, and the cyan ACK.
 const ledMsgMs = 500;
 
+/// `SIOT_LED_READING_MS` — the magenta fade of a measurement that left for
+/// the central (`SIOT_LED_MAGENTA_FADE`): dark → full → dark, once.
+const ledReadingMs = 1000;
+
+/// `LED_TICK_MS` — the firmware's pattern engine steps every 50 ms; the fade
+/// moves in those steps (`fade_duty`).
+const ledEngineTickMs = 50;
+
 /// `SLOW_PERIOD_TICKS` × 50 ms / `SLOW_ON_TICKS` × 50 ms — the root's green
 /// and the board's magenta: a 250 ms flash every 5 s.
 const ledSlowPeriodMs = 5000;
@@ -116,11 +124,15 @@ LedLook ledSetupLook(LedSetupPattern pattern, int ms) {
 }
 
 class _Segment {
-  _Segment(this.color, this.start, this.end, {this.blink = false});
+  _Segment(this.color, this.start, this.end,
+      {this.blink = false, this.fade = false});
   final LedColor color;
   final DateTime start;
   DateTime end;
   final bool blink;
+
+  /// `fade_duty`: a triangle over the whole segment, never fully dark.
+  final bool fade;
   int get ms => end.difference(start).inMilliseconds;
 }
 
@@ -151,15 +163,19 @@ class LedTimeline {
   /// `siot_ui_led_pulse`: behind whatever is lit; dropped while IDENTIFY
   /// runs or when the queue is full; `fold` merges a tick into an identical
   /// one still lit or last in line.
-  void pulse(LedColor color, int ms, DateTime now, {bool fold = false}) {
+  /// [fade]: the pulse rises to full and falls back over its whole length
+  /// (`SIOT_LED_MAGENTA_FADE`) instead of staying lit.
+  void pulse(LedColor color, int ms, DateTime now,
+      {bool fold = false, bool fade = false}) {
     _prune(now);
     if (_identifyUntil != null) return;
     if (_segments.isEmpty) {
-      _segments.add(_Segment(color, now, now.add(Duration(milliseconds: ms))));
+      _segments.add(_Segment(color, now, now.add(Duration(milliseconds: ms)),
+          fade: fade));
       return;
     }
     final last = _segments.last;
-    if (fold && last.color == color && !last.blink) {
+    if (fold && last.color == color && !last.blink && !last.fade) {
       if (_segments.length == 1 &&
           last.end.difference(now).inMilliseconds <= ms) {
         return; // same short pulse still lit
@@ -167,8 +183,9 @@ class LedTimeline {
       if (_segments.length > 1 && last.ms == ms) return; // same, last in line
     }
     if (_segments.length - 1 >= ledPulseQueue) return; // queue full
-    _segments.add(
-        _Segment(color, last.end, last.end.add(Duration(milliseconds: ms))));
+    _segments.add(_Segment(
+        color, last.end, last.end.add(Duration(milliseconds: ms)),
+        fade: fade));
   }
 
   /// `SIOT_EVT_IDENTIFY`: blue blink for [seconds], wins over queued pulses
@@ -193,8 +210,16 @@ class LedTimeline {
     if (_segments.isNotEmpty) {
       final s = _segments.first;
       if (s.start.isAfter(now)) return _base(base, now);
-      if (!s.blink) return LedLook(s.color);
       final into = now.difference(s.start).inMilliseconds;
+      if (s.fade) {
+        // `fade_duty`: 1/half … half/half, half/half … 1/half of full.
+        final ticks = s.ms ~/ ledEngineTickMs;
+        final half = ticks ~/ 2;
+        final t = (into ~/ ledEngineTickMs).clamp(0, ticks - 1);
+        final up = t < half ? t + 1 : ticks - t;
+        return LedLook(s.color, intensity: up / half);
+      }
+      if (!s.blink) return LedLook(s.color);
       return (into ~/ ledBlinkHalfMs).isEven ? LedLook(s.color) : LedLook.dark;
     }
     return _base(base, now);
