@@ -39,6 +39,12 @@
  * blues 2 s apart. Ticks fold into a running tick; IDENTIFY suppresses
  * traffic pulses while it runs. The role colour is off during a pulse.
  *
+ * BENCH ONLY, not part of the LED language (docs/ota/before-production.md
+ * item 16): SIOT_EVT_SENSOR_OK → one magenta fade, up and down in 1 s. Only
+ * the HDC2080 bus-check build (`build.sh node --sensor-1v8`) posts that event,
+ * when the sensor gives good readings: after a start, and when it answers
+ * again after a fault. In a product image magenta stays the board's colour.
+ *
  * siot_ui_led_set() remains for tests and the console `led` command.
  */
 #pragma once
@@ -68,6 +74,7 @@ typedef enum {
     SIOT_LED_YELLOW_SOLID,    /* survey: only weak answers (lifecycle §6) */
     SIOT_LED_WHITE_BREATHE,   /* configured, finding the network: slow dim fade, never a blink */
     SIOT_LED_RED_ALARM_BLINK, /* in alarm: 500 ms on / 500 ms off until RESET */
+    SIOT_LED_MAGENTA_FADE,    /* BENCH pulse: the HDC2080 works — dark → full → dark over SIOT_LED_SENSOR_OK_MS */
 } siot_led_pattern_t;
 
 #define SIOT_LED_SURVEY_HEARD_MS  1000  /* passive unit: solid colour of the probe it heard */
@@ -78,6 +85,7 @@ typedef enum {
 #define SIOT_LED_TICK_MS            100  /* background traffic */
 #define SIOT_LED_MSG_MS             500  /* EVENT / ACK / COMMAND / TIME_SYNC */
 #define SIOT_LED_IDENTIFY_DEFAULT_S 3
+#define SIOT_LED_SENSOR_OK_MS      1000  /* BENCH: one magenta fade, the HDC2080 works */
 #define SIOT_LED_PULSE_QUEUE        8
 
 /* Pins from siot_board_def (select it first), LEDC via siot_hal_pwm, 50 ms

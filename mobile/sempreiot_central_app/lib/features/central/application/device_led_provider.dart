@@ -66,7 +66,9 @@ import 'topology_provider.dart';
 /// setup, and the white "finding the network" of an offline unit (offline
 /// keeps the app's red look). The one place that knows a unit is in setup
 /// is the provisioning wizard, on its network: it draws the white blink and
-/// the white breathe itself (`ledSetupLook`, `SetupDevicePreview`). Pulses reach the screen after the frame's trip
+/// the white breathe itself (`ledSetupLook`, `SetupDevicePreview`). Not shown
+/// either: the bench build's magenta fade of 1 s ("the HDC2080 works",
+/// firmware `SIOT_EVT_SENSOR_OK`, bus-check build only) — no frame says it. Pulses reach the screen after the frame's trip
 /// through the mesh and the USB — same order and duration, a little late.
 ///
 /// On a user's phone viewing a central (central mirror,
