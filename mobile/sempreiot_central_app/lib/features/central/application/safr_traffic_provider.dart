@@ -21,7 +21,6 @@ class SafrTrafficTick {
     this.uptimeS,
     this.bootCtr,
     this.boardRssi,
-    this.reading = false,
   });
 
   /// Uplink: the parent the frame itself names (HEARTBEAT / TOPOLOGY
@@ -43,11 +42,6 @@ class SafrTrafficTick {
   /// The frame's MSG_TYPE — decides the LED pulse it lit on the unit
   /// (tick 100 ms vs message 500 ms, siot_ui_led.c `is_message`).
   final SafrMsgType? msgType;
-
-  /// HEARTBEAT only: it carries a temperature or a humidity — the unit's
-  /// sensor answered. Lights the magenta fade on a mains unit
-  /// (siot_netcore.c `SIOT_EVT_READING_TX`).
-  final bool reading;
 
   /// EVENT frames only: a leaf lights its LED for MANUAL_TEST alone.
   final SafrEventCode? eventCode;

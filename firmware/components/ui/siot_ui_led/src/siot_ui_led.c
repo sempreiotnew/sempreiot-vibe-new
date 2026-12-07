@@ -293,9 +293,14 @@ static void on_event(siot_evt_id_t id, const void *data, void *ctx)
     case SIOT_EVT_ACK_RECEIVED: /* the tablet confirmed a frame this unit sent */
         siot_ui_led_pulse(SIOT_LED_CYAN_SOLID, SIOT_LED_MSG_MS, false);
         break;
-    case SIOT_EVT_READING_TX: /* a HEARTBEAT with this unit's measurement left for the central */
+    case SIOT_EVT_SENSOR_READING: { /* a good reading, once per second: one fade every SIOT_LED_READING_EVERY_MS */
+        static int64_t s_last_fade_ms = -SIOT_LED_READING_EVERY_MS;
+        const int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms - s_last_fade_ms < SIOT_LED_READING_EVERY_MS) break;
+        s_last_fade_ms = now_ms;
         siot_ui_led_pulse(SIOT_LED_MAGENTA_FADE, SIOT_LED_READING_MS, false);
         break;
+    }
     case SIOT_EVT_SURVEY_HEARD: /* passive unit: colour of the probe it heard */
         siot_ui_led_set(rssi_pattern(((const siot_evt_rssi_t *)data)->rssi), SIOT_LED_SURVEY_HEARD_MS);
         break;

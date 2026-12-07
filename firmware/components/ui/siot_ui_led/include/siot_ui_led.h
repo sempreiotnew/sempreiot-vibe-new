@@ -39,17 +39,18 @@
  * blues 2 s apart. Ticks fold into a running tick; IDENTIFY suppresses
  * traffic pulses while it runs. The role colour is off during a pulse.
  *
- * Measurement sent (decided 2026-12-04) — SIOT_EVT_READING_TX, posted by
- * netcore right after the SAFR_TX of a HEARTBEAT of this unit that carries a
- * temperature or a humidity (its sensor answered) and could reach the central:
+ * Sensor measuring (decided 2026-12-07) — SIOT_EVT_SENSOR_READING, posted by
+ * siot_sensing for every good reading of the HDC2080 (one per second), with
+ * or without a network:
  *
- *   measurement sent       magenta fade 1 s   dark → full → dark, queued behind
- *                                             that heartbeat's blue tick
+ *   sensor measuring       magenta fade 1 s   dark → full → dark, once every
+ *                                             SIOT_LED_READING_EVERY_MS (15 s),
+ *                                             the first right after the first
+ *                                             good reading
  *
- * A unit with no sensor, or whose sensor does not answer, sends "n/a" and
- * shows the blue tick alone: no magenta = no measurement went. Mains units
- * only (every 15 s); a battery unit's wake is not made 1 s longer. The fade
- * is not the board's magenta, a 250 ms flash at full brightness every 5 s.
+ * No fade = the sensor does not answer (or the unit has none; the mock never
+ * fades). It queues like a traffic pulse and never reaches the tablet: no
+ * frame says it. Not the board's magenta, a 250 ms flash every 5 s.
  *
  * siot_ui_led_set() remains for tests and the console `led` command.
  */
@@ -80,7 +81,7 @@ typedef enum {
     SIOT_LED_YELLOW_SOLID,    /* survey: only weak answers (lifecycle §6) */
     SIOT_LED_WHITE_BREATHE,   /* configured, finding the network: slow dim fade, never a blink */
     SIOT_LED_RED_ALARM_BLINK, /* in alarm: 500 ms on / 500 ms off until RESET */
-    SIOT_LED_MAGENTA_FADE,    /* pulse: a measurement left — dark → full → dark over SIOT_LED_READING_MS */
+    SIOT_LED_MAGENTA_FADE,    /* pulse: the sensor is measuring — dark → full → dark over SIOT_LED_READING_MS */
 } siot_led_pattern_t;
 
 #define SIOT_LED_SURVEY_HEARD_MS  1000  /* passive unit: solid colour of the probe it heard */
@@ -91,7 +92,8 @@ typedef enum {
 #define SIOT_LED_TICK_MS            100  /* background traffic */
 #define SIOT_LED_MSG_MS             500  /* EVENT / ACK / COMMAND / TIME_SYNC */
 #define SIOT_LED_IDENTIFY_DEFAULT_S 3
-#define SIOT_LED_READING_MS        1000  /* one magenta fade: a measurement left for the central */
+#define SIOT_LED_READING_MS        1000  /* one magenta fade: the sensor is measuring */
+#define SIOT_LED_READING_EVERY_MS 15000  /* at most one fade per this long, while good readings keep coming */
 #define SIOT_LED_PULSE_QUEUE        8
 
 /* Pins from siot_board_def (select it first), LEDC via siot_hal_pwm, 50 ms

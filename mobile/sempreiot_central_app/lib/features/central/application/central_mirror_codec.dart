@@ -639,10 +639,6 @@ String encodeMirrorFrames({
             t.tick.msgType?.wire,
             t.tick.eventCode?.wire,
             t.tick.uptimeS,
-            // 12th element (2026-12-04): the heartbeat carries a measurement.
-            // Only then, behind two unused places, so every other tick stays
-            // nine long and an older phone reads nothing new in it.
-            if (t.tick.reading) ...[null, null, 1],
           ],
       ],
     });
@@ -671,7 +667,6 @@ MirrorFrames? decodeMirrorFrames(String payload) {
           msgType: type is num ? SafrMsgType.fromWire(type.toInt()) : null,
           eventCode: code is num ? SafrEventCode.fromWire(code.toInt()) : null,
           uptimeS: (t[8] as num?)?.toInt(),
-          reading: t.length > 11 && t[11] == 1,
         ),
       ));
     }

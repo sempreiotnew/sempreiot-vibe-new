@@ -347,10 +347,6 @@ bool siot_netcore_alarm_active(void) { return s_alarm_active; }
 bool siot_netcore_board_reachable(void) { return board_reachable(now_ms()); }
 uint32_t siot_netcore_epoch(void) { return s_epoch_base ? now_epoch(now_ms()) : 0; }
 
-/* The HEARTBEAT being sent right now carries a measurement (emit_heartbeat,
- * under s_lock; read by tx_sink inside that same siot_safr_send). */
-static bool s_hb_has_reading;
-
 /* siot_safr's TX sink: onto the mesh link, one blue pulse when it left. */
 static void tx_sink(const uint8_t *frame, size_t len, const uint8_t dst_mac[6], void *ctx)
 {
@@ -366,8 +362,6 @@ static void tx_sink(const uint8_t *frame, size_t len, const uint8_t dst_mac[6], 
         if (reachable) {
             const siot_evt_frame_t ev = {.msg_type = frame[4]};
             siot_evbus_post(SIOT_EVT_SAFR_TX, &ev, sizeof(ev));
-            /* LED language: a measurement left for the central = one magenta fade. */
-            if (frame[4] == SAFR_MSG_HEARTBEAT && s_hb_has_reading) siot_evbus_post(SIOT_EVT_READING_TX, NULL, 0);
         }
         ESP_LOGD(TAG, "tx type 0x%02X id %u", frame[4], siot_get_u16(&frame[5]));
     } else if (reachable) {
@@ -576,9 +570,7 @@ static void emit_heartbeat(int64_t t)
     p[SAFR_HB_OUT_STATE_OFF] = s_out_state;
     s_out_beat = false; /* this one says it */
     portEXIT_CRITICAL(&s_out_mux);
-    s_hb_has_reading = temp_x10 != (int16_t)SAFR_NA_I16 || humidity != SAFR_NA_U8;
     send_uplink(SAFR_MSG_HEARTBEAT, siot_safr_next_msg_id(), 0, p, sizeof(p));
-    s_hb_has_reading = false;
 }
 
 static void emit_topology(int64_t t)

@@ -152,7 +152,7 @@ plus FACTORY_RESET (button ≥ 5 s) and UNPROVISIONED_FACTORY (no identity)
 Traffic pulses (ref 7.7; only when this node transmits, never on receive): **blue 100 ms** = background frame
 (`HEARTBEAT`, `TOPOLOGY`, `NAME_ANNOUNCE`); **blue 500 ms** = message (`EVENT`, `ACK`); **cyan 500 ms** = the
 tablet's ACK for a frame this node sent arrived (the only cyan). A walk-test tap reads **blue then cyan**;
-three blues 2 s apart and no cyan = no ACK (tablet not connected or link down). **Magenta fade 1 s** (2026-12-04) = the heartbeat that just left carried this node's temperature / humidity: one fade after the blue tick, every 15 s, while the sensor answers and the central is reachable; no fade = no measurement went.
+three blues 2 s apart and no cyan = no ACK (tablet not connected or link down). **Magenta fade 1 s** (2026-12-07) = this node's temperature / humidity sensor is measuring: one fade every 15 s while the HDC2080 answers, with or without a network; no fade = the sensor is not answering. Not shown on the tablet.
 
 ## 6. Messages — what a node originates, answers and relays
 
