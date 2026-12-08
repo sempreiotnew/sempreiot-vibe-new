@@ -49,20 +49,20 @@ typedef struct {
 
 typedef struct {
     siot_limits_cfg_t cfg;
-    int32_t last_temp_c100;   /* the last good reading (has_last) */
-    int32_t last_rh_c100;
     uint8_t active[SIOT_LIMIT_COUNT];
     uint8_t n[SIOT_LIMIT_COUNT]; /* consecutive readings that move the state */
     uint8_t battery;
-    uint8_t has_last;
 } siot_sensing_limits_t;
 
 /* No limits, nothing active. */
 void siot_sensing_limits_init(siot_sensing_limits_t *l, bool battery_unit);
 
-/* New limits (SET_LIMITS). An active limit whose pair is switched off, or whose
- * last reading is already inside the new value with its margin, ends at once
- * (its CLEAR bit); the others keep their state, every count starts over.
+/* New limits (SET_LIMITS), judged limit by limit (§15.5). A limit that did not
+ * change — the same value, its pair still on or still off — keeps its state
+ * and its count: the board sends a unit its limits again after every boot. A
+ * limit that changed (its value, or its pair switched) starts from nothing: an
+ * active warning ends at once (its CLEAR bit) and, the reading still beyond
+ * the new value, is raised again by the next readings as a new event.
  * The caller has validated `cfg` (siot_safr_limit_values_valid). */
 uint32_t siot_sensing_limits_set(siot_sensing_limits_t *l, const siot_limits_cfg_t *cfg);
 

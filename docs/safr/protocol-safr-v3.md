@@ -101,6 +101,10 @@ here. Do **not** keep divergent layout comments in code — cite this file inste
   (§14.13). It latches and is rearmed like every alarm; it is an effect, never a FIRE cause (§14.6).
   The board, every mains unit and the tablet take it together. Also in 3.19, board only: **a rearmed
   unit sounds again while its cause is still there** (§14.10 item 10). `VER` unchanged.
+  Revision **3.20** (2026-12-08) changes no frame: **a change is judged against what is active now**.
+  A rule that is saved or switched on while its cause is already there starts at once (§14.10 item 11,
+  board only), and a unit whose limit changed ends the warning of that limit and judges the new value
+  from nothing (§15.5, mains units). `VER` unchanged; a unit on an older image keeps the 3.17 behaviour.
 - Status: implemented (uplink + downlink + journal backfill); v3.2 additions: implemented, bench pending;
   v3.3: implemented; **v3.4: specified, firmware Phase 2 (`docs/phases-development/phase2-leaf-brief.md`)**
 - Supersedes: SAFR v2 (`VER = 0x02` — decode-only for stored packets) and
@@ -2472,6 +2476,18 @@ Rules for `WHILE`:
     (§7.2) of an alarm that was rearmed does not make the unit a cause again; a **new** ALARM does.
     **`SILENCE` judges nothing again:** it is how a siren is quieted while the cause lasts. RAM state:
     a board restart forgets who is in alarm (the limit warnings come back with the heartbeats).
+11. **A rule saved while its cause is already there starts now** *(v3.20, 2026-12-08, board only)*.
+    After a `SET_RULE` that changed the rule (a new one, an edit, its switch) the board first drops
+    what the rule held (item 4) and then judges **that rule alone**, as the table now holds it, against
+    the causes that are active now: every online unit that raised an ALARM (not `0x13`) with no `RESET`
+    since, for a FIRE rule; every online unit with a limit warning raised that the rule's `CAUSE_MASK`
+    names (`OUT_STATE` bits 0–3 of its last HEARTBEAT; its events for a unit that sends no
+    `OUT_STATE`), for a LIMIT rule. It runs as on a start — the match, the conditions as they are now,
+    the outputs, the action's time, `RULE_EVENT` `FIRED` / `COND_FALSE` / `NO_OUTPUT` — with every
+    output of the rule, not only rearmed ones. **No other rule starts again**, and the floor of §14.6
+    item 6 is not judged. A rule that was deleted or is switched off starts nothing. Nothing of this
+    stops or lessens an evacuation (item 5). The same RAM state as item 10: after a board restart the
+    limit warnings are known again from each unit's next heartbeat.
 
 ### 14.11 Actions *(v3.18)*
 
@@ -2658,9 +2674,17 @@ On the full-resolution reading, never by the central:
   through custody tier 1 and, with no parent, the outbox (§12.6).
 - **Not evaluated** while the sensor is in `SENSOR_FAULT` (the states are kept until a good reading
   decides), nor while the unit is in ALARM (the alarm says more; evaluation resumes after `RESET`).
-- **When the limits change** (`SET_LIMITS`), an active state whose limit is gone — its flag cleared, or
-  the reading now inside the new value with its margin — is cleared at once with its OK event; the
-  others keep counting against the new values.
+- **When the limits change** (`SET_LIMITS`) *(v3.20, 2026-12-08)*, each of the four limits is taken
+  by itself. One that **did not change** — the same value, its flag as it was — keeps its state and its
+  count: the board sends a unit its limits again after every `NAME_ANNOUNCE` (§15.4), and that must move
+  nothing. One that **changed** — its value, or its flag set or cleared — starts from nothing: an
+  active warning is cleared at once with its OK event, whatever the reading, and the new value is
+  judged by the next readings; still beyond it, the warning is raised again after the count as a
+  **new** ALERT. So a warning never outlives the limit it was decided by, the central's line carries
+  the limit in force, and a rule fires on the new limit (§14.6). The cost: an output held `WHILE` that
+  warning lasts stops for the count (10 s on a mains unit) and starts again. The numbers of a pair
+  whose flag is clear are not a limit: changing them moves nothing. Until v3.20 a warning ended on a
+  change only when its flag was cleared or the reading was inside the new value with its margin.
 - **State:** RAM on a mains unit (a restart starts "inside"), RTC memory on a battery unit.
 - **LED:** none of its own. The EVENT is a message frame like any other (blue 500 ms when sent, cyan
   when the central's ACK comes back — reference §3.7 row 7.7, unchanged).

@@ -1034,3 +1034,78 @@ TEST_CASE("fx: the unit's own word — a restarted siren is driven again; a sile
     coord_fx_heartbeat(&s_fx, SIR_2, true, 1, (int16_t)SAFR_NA_I16, SAFR_NA_U8, false, 0, 61000);
     TEST_ASSERT_EQUAL(SAFR_SOUND_EVACUATE, coord_fx_forever_mode(&s_fx, SIR_2));
 }
+
+TEST_CASE("fx: a rule saved while its cause is already there starts now — that rule alone", "[rules][fx]")
+{
+    /* §14.10 item 11 */
+    setup();
+    siot_safr_selector_set_unit(&rule(3, SAFR_CAUSE_LIMIT, 0x0F, 16, SAFR_DUR_TIMED, 60)->effects[0], SIR_2);
+    limit_on(DET_A, SAFR_EC_HUM_HIGH, 1000);
+    sound_t s;
+    TEST_ASSERT_EQUAL(1, sounds_to(SIR_2, &s));
+    ack_all();
+    sent_clear();
+
+    /* a new rule, "umidade alta" only, saved with the warning already raised */
+    siot_safr_rule_t *r = rule(4, SAFR_CAUSE_LIMIT, 0x04, 16, SAFR_DUR_WHILE, 0);
+    siot_safr_selector_set_unit(&r->effects[0], SIR_1);
+    coord_fx_rule_changed(&s_fx, 4, 2000);
+    coord_fx_rule_rejudge(&s_fx, &s_w, 4, 2000);
+    TEST_ASSERT_EQUAL(1, s_n_sounds); /* rule 3's timed sound is not given again */
+    TEST_ASSERT_EQUAL(1, sounds_to(SIR_1, &s));
+    TEST_ASSERT_EQUAL(SAFR_SOUND_ALERT, s.mode);
+    TEST_ASSERT_EQUAL(SAFR_LEASE_S, s.t);
+    TEST_ASSERT_EQUAL(1, coord_fx_holder_count(&s_fx));
+    TEST_ASSERT_EQUAL(1, s_n_reports);
+    TEST_ASSERT_EQUAL(4, s_reports[0].rule_id);
+    TEST_ASSERT_EQUAL(SAFR_RULE_EVT_FIRED, s_reports[0].what);
+    TEST_ASSERT_EQUAL(SAFR_EC_HUM_HIGH, s_reports[0].event_code);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(DET_A, s_reports[0].cause_mac, 6);
+    ack_all();
+
+    /* edited to "umidade baixa" only: what it held is stopped, and it does not start */
+    sent_clear();
+    r->cause_mask = 0x08;
+    coord_fx_rule_changed(&s_fx, 4, 3000);
+    coord_fx_rule_rejudge(&s_fx, &s_w, 4, 3000);
+    TEST_ASSERT_EQUAL(1, s_n_sounds);
+    TEST_ASSERT_EQUAL(1, sounds_to(SIR_1, &s));
+    TEST_ASSERT_EQUAL(SAFR_SOUND_OFF, s.mode);
+    TEST_ASSERT_EQUAL(0, coord_fx_holder_count(&s_fx));
+    ack_all();
+
+    /* back to "alta" but switched off, then a rule that is not in the table: nothing */
+    sent_clear();
+    r->cause_mask = 0x04;
+    r->flags = 0;
+    coord_fx_rule_rejudge(&s_fx, &s_w, 4, 4000);
+    coord_fx_rule_rejudge(&s_fx, &s_w, 99, 4000);
+    TEST_ASSERT_EQUAL(0, s_n_sounds);
+
+    /* switched on after the warning ended (the unit's heartbeat says so): nothing */
+    r->flags = SAFR_RULE_F_ENABLED;
+    beat(DET_A, 0x00, 5000);
+    coord_fx_rule_rejudge(&s_fx, &s_w, 4, 6000);
+    TEST_ASSERT_EQUAL(0, s_n_sounds);
+    /* raised again in its heartbeat: now it starts */
+    beat(DET_A, 0x04, 7000);
+    coord_fx_rule_rejudge(&s_fx, &s_w, 4, 8000);
+    TEST_ASSERT_EQUAL(1, sounds_to(SIR_1, &s));
+    TEST_ASSERT_EQUAL(SAFR_SOUND_ALERT, s.mode);
+
+    /* fire: a fire rule edited while a detector is still in alarm reaches its new output; no floor */
+    setup();
+    r = rule(1, SAFR_CAUSE_FIRE, 0, SAFR_ACTION_EVACUATE, SAFR_DUR_AS_ACTION, 0);
+    siot_safr_selector_set_unit(&r->effects[0], SIR_1);
+    alarm(DET_A, 1000);
+    TEST_ASSERT_EQUAL(1, s_n_sounds);
+    ack_all();
+    sent_clear();
+    siot_safr_selector_set_unit(&r->effects[0], SIR_2);
+    coord_fx_rule_changed(&s_fx, 1, 2000);
+    coord_fx_rule_rejudge(&s_fx, &s_w, 1, 2000);
+    TEST_ASSERT_EQUAL(1, s_n_sounds);
+    TEST_ASSERT_EQUAL(1, sounds_to(SIR_2, &s));
+    TEST_ASSERT_EQUAL(SAFR_SOUND_EVACUATE, s.mode);
+    TEST_ASSERT_EQUAL(SAFR_SOUND_EVACUATE, coord_fx_forever_mode(&s_fx, SIR_1)); /* nothing lessens an evacuation */
+}

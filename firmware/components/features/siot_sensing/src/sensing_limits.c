@@ -39,20 +39,35 @@ static bool back_inside(const siot_limits_cfg_t *c, siot_limit_t i, int32_t t, i
     }
 }
 
+/* The value limit i is judged by. */
+static int32_t value_of(const siot_limits_cfg_t *c, siot_limit_t i)
+{
+    switch (i) {
+    case SIOT_LIMIT_TEMP_HIGH: return c->t_max_x10;
+    case SIOT_LIMIT_TEMP_LOW:  return c->t_min_x10;
+    case SIOT_LIMIT_HUM_HIGH:  return c->h_max;
+    default:                   return c->h_min;
+    }
+}
+
 uint32_t siot_sensing_limits_set(siot_sensing_limits_t *l, const siot_limits_cfg_t *cfg)
 {
     uint32_t act = 0;
-    l->cfg = *cfg;
     for (int i = 0; i < SIOT_LIMIT_COUNT; i++) {
+        const siot_limit_t k = (siot_limit_t)i;
+        const bool was_on = pair_on(&l->cfg, k), is_on = pair_on(cfg, k);
+        /* A switched-off pair keeps the numbers the user typed (§15.2): they judge nothing. */
+        if (was_on == is_on && (!is_on || value_of(&l->cfg, k) == value_of(cfg, k))) continue;
+        /* This limit changed: what was decided under the old one is over. The
+         * warning ends now and the new limit is judged from nothing — still
+         * beyond it, the warning is raised again as a new event. */
         l->n[i] = 0;
-        if (!l->active[i]) continue;
-        const bool gone = !pair_on(cfg, (siot_limit_t)i) ||
-                          (l->has_last && back_inside(cfg, (siot_limit_t)i, l->last_temp_c100, l->last_rh_c100));
-        if (gone) {
+        if (l->active[i]) {
             l->active[i] = 0;
             act |= SIOT_LIMIT_ACT_CLEAR(i);
         }
     }
+    l->cfg = *cfg;
     return act;
 }
 
@@ -64,10 +79,6 @@ uint32_t siot_sensing_limits_sample(siot_sensing_limits_t *l, bool wake, bool ok
         memset(l->n, 0, sizeof(l->n));
         return 0;
     }
-    l->last_temp_c100 = temp_c100;
-    l->last_rh_c100 = rh_c100;
-    l->has_last = 1;
-
     const uint8_t need = l->battery ? SIOT_LIMIT_WAKES_BATTERY : SIOT_LIMIT_SAMPLES_MAINS;
     uint32_t act = 0;
     for (int i = 0; i < SIOT_LIMIT_COUNT; i++) {

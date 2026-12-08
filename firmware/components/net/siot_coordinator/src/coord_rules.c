@@ -189,9 +189,20 @@ static void take(const in_msg_t *m, int64_t now_ms)
     case IN_REARM:
         coord_fx_rearm(&s_fx, m->mac, now_ms);
         break;
-    case IN_RULE_CHANGED:
+    case IN_RULE_CHANGED: {
         coord_fx_rule_changed(&s_fx, m->word, now_ms);
+        /* §14.10 item 11: the rule as it now is, against what is active now. */
+        const coord_fx_world_t w = {
+            .rules = s_rules,
+            .n_rules = siot_rules_snapshot(s_rules, SAFR_RULE_CAP, NULL),
+            .actions = s_actions,
+            .n_actions = siot_actions_snapshot(s_actions, SAFR_ACTION_CAP, NULL),
+            .units = s_units,
+            .n_units = coord_units_view(s_units, COORD_FX_UNITS_MAX, now_ms),
+        };
+        coord_fx_rule_rejudge(&s_fx, &w, m->word, now_ms);
         break;
+    }
     case IN_TIME_SYNC:
         coord_fx_time_sync(&s_fx, m->epoch, (int8_t)m->byte, now_ms);
         break;

@@ -469,8 +469,10 @@ static bool rechecked(coord_fx_t *fx, const uint8_t mac[6])
     return s != NULL && (s->flags & FX_S_RECHECK);
 }
 
+/* only_rule: 0 = every rule of the table; a RULE_ID = that rule alone, judged
+ * again after it was saved (coord_fx_rule_rejudge) — the floor is not its. */
 static void start(coord_fx_t *fx, const coord_fx_world_t *w, const uint8_t src[6], uint8_t cause_event, uint8_t bit,
-                  uint8_t code, int64_t now_ms, bool recheck)
+                  uint8_t code, int64_t now_ms, bool recheck, uint16_t only_rule)
 {
     const size_t n_units = w->n_units < COORD_FX_UNITS_MAX ? w->n_units : COORD_FX_UNITS_MAX;
     const size_t n_rules = w->n_rules < SAFR_RULE_CAP ? w->n_rules : SAFR_RULE_CAP;
@@ -484,7 +486,7 @@ static void start(coord_fx_t *fx, const coord_fx_world_t *w, const uint8_t src[6
 
     /* Item 6, the floor on the board: a fire with no ENABLED fire rule in the
      * table sounds every sounder. With one or more, the rules alone decide. */
-    if (cause_event == SAFR_CAUSE_FIRE) {
+    if (cause_event == SAFR_CAUSE_FIRE && only_rule == 0) {
         bool any_fire_rule = false;
         for (size_t i = 0; i < n_rules; i++) {
             if ((w->rules[i].flags & SAFR_RULE_F_ENABLED) && w->rules[i].cause_event == SAFR_CAUSE_FIRE) any_fire_rule = true;
@@ -516,6 +518,7 @@ static void start(coord_fx_t *fx, const coord_fx_world_t *w, const uint8_t src[6
     for (size_t i = 0; i < n_rules; i++) {
         const siot_safr_rule_t *r = &w->rules[i];
         if (!(r->flags & SAFR_RULE_F_ENABLED) || r->cause_event != cause_event) continue;
+        if (only_rule != 0 && r->id != only_rule) continue;
         if (cause_event == SAFR_CAUSE_LIMIT && !(r->cause_mask & (1u << bit))) continue;
         if (!selector_holds(&r->cause, src, zone)) continue;
         uint8_t mode;
@@ -621,7 +624,7 @@ void coord_fx_event(coord_fx_t *fx, const coord_fx_world_t *w, const uint8_t src
         holders_finish(fx, true, now_ms);
         return;
     }
-    start(fx, w, src, fire ? SAFR_CAUSE_FIRE : SAFR_CAUSE_LIMIT, bit, code, now_ms, false);
+    start(fx, w, src, fire ? SAFR_CAUSE_FIRE : SAFR_CAUSE_LIMIT, bit, code, now_ms, false, 0);
 }
 
 /* ---- time -------------------------------------------------------------------- */
@@ -676,16 +679,44 @@ void coord_fx_recheck(coord_fx_t *fx, const coord_fx_world_t *w, int64_t now_ms)
             uint8_t mac[6];
             memcpy(mac, c->mac, 6);
             if (pass == 0) {
-                if (c->flags & FX_S_ALARM) start(fx, w, mac, SAFR_CAUSE_FIRE, 0, c->fire_code, now_ms, true);
+                if (c->flags & FX_S_ALARM) start(fx, w, mac, SAFR_CAUSE_FIRE, 0, c->fire_code, now_ms, true, 0);
                 continue;
             }
             const uint8_t warn = c->warn;
             for (uint8_t bit = 0; bit < 4; bit++) {
-                if (warn & (1u << bit)) start(fx, w, mac, SAFR_CAUSE_LIMIT, bit, (uint8_t)(SAFR_EC_TEMP_HIGH + bit), now_ms, true);
+                if (warn & (1u << bit)) start(fx, w, mac, SAFR_CAUSE_LIMIT, bit, (uint8_t)(SAFR_EC_TEMP_HIGH + bit), now_ms, true, 0);
             }
         }
     }
     for (size_t i = 0; i < COORD_FX_UNITS_MAX; i++) fx->slots[i].flags &= (uint8_t)~FX_S_RECHECK;
+}
+
+/* §14.10 item 11: a rule saved while its cause is already there starts now. */
+void coord_fx_rule_rejudge(coord_fx_t *fx, const coord_fx_world_t *w, uint16_t rule_id, int64_t now_ms)
+{
+    const siot_safr_rule_t *r = NULL;
+    for (size_t i = 0; i < w->n_rules && i < SAFR_RULE_CAP; i++) {
+        if (w->rules[i].id == rule_id) r = &w->rules[i];
+    }
+    if (rule_id == 0 || r == NULL || !(r->flags & SAFR_RULE_F_ENABLED)) return; /* deleted or switched off */
+    for (size_t j = 0; j < w->n_units && j < COORD_FX_UNITS_MAX; j++) {
+        const coord_fx_unit_t *u = &w->units[j];
+        if ((u->flags & COORD_FX_U_RETIRED) || !(u->flags & COORD_FX_U_ONLINE)) continue; /* an ended cause (§14.10) */
+        const coord_fx_slot_t *c = slot_find(fx, u->mac);
+        if (c == NULL) continue;
+        uint8_t mac[6];
+        memcpy(mac, c->mac, 6);
+        if (r->cause_event == SAFR_CAUSE_FIRE) {
+            if (c->flags & FX_S_ALARM) start(fx, w, mac, SAFR_CAUSE_FIRE, 0, c->fire_code, now_ms, false, rule_id);
+            continue;
+        }
+        const uint8_t warn = c->warn & r->cause_mask;
+        for (uint8_t bit = 0; bit < 4; bit++) {
+            if (warn & (1u << bit)) {
+                start(fx, w, mac, SAFR_CAUSE_LIMIT, bit, (uint8_t)(SAFR_EC_TEMP_HIGH + bit), now_ms, false, rule_id);
+            }
+        }
+    }
 }
 
 bool coord_fx_scan_due(const coord_fx_t *fx, int64_t now_ms)

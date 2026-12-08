@@ -164,6 +164,13 @@ void coord_fx_recheck(coord_fx_t *fx, const coord_fx_world_t *w, int64_t now_ms)
  * output nobody holds any more is stopped. */
 void coord_fx_rule_changed(coord_fx_t *fx, uint16_t rule_id, int64_t now_ms);
 
+/* After coord_fx_rule_changed, with the table as it now is (§14.10 item 11):
+ * the rule — when it is still there and enabled — is judged against the
+ * causes that are active now (a unit still in alarm, a limit warning still
+ * raised), as their event would have: it does not wait for the next one.
+ * That rule alone: no other rule starts again, and the floor is not judged. */
+void coord_fx_rule_rejudge(coord_fx_t *fx, const coord_fx_world_t *w, uint16_t rule_id, int64_t now_ms);
+
 /* Every tick: SOUNDs not yet ACKed go again, leases are renewed. */
 void coord_fx_tick(coord_fx_t *fx, int64_t now_ms);
 

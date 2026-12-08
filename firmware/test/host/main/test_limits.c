@@ -232,28 +232,51 @@ TEST_CASE("limits: a failed read, a sensor fault or an alarm suspend and restart
     TEST_ASSERT_TRUE(siot_sensing_limits_active(&l, SIOT_LIMIT_TEMP_HIGH));
 }
 
-TEST_CASE("limits: new limits end an active warning that no longer applies", "[sensing][limits]")
+TEST_CASE("limits: a changed limit ends its warning and is judged again from nothing", "[sensing][limits]")
 {
     siot_sensing_limits_t l;
     siot_sensing_limits_init(&l, false);
-    siot_limits_cfg_t c = cfg(SIOT_LIMIT_F_TEMP, 180, 300, 0, 0);
+    siot_limits_cfg_t c = cfg(SIOT_LIMIT_F_TEMP | SIOT_LIMIT_F_HUM, 180, 300, 20, 40);
     siot_sensing_limits_set(&l, &c);
-    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_TEMP_HIGH), hold(&l, 10, 3200, RH));
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_TEMP_HIGH) | SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_HUM_HIGH),
+                            hold(&l, 10, 3200, 5000));
 
-    /* the max moved above the reading, but not by the margin: still active */
-    c = cfg(SIOT_LIMIT_F_TEMP, 180, 325, 0, 0);
+    /* the same limits again (the board's resend after a boot): nothing moves, not even a count */
+    TEST_ASSERT_EQUAL_HEX32(0, hold(&l, 9, 2800, 5000)); /* 9 of the 10 that clear the temperature */
     TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_set(&l, &c));
-    TEST_ASSERT_TRUE(siot_sensing_limits_active(&l, SIOT_LIMIT_TEMP_HIGH));
-    /* moved by more than the margin: ends at once */
-    c = cfg(SIOT_LIMIT_F_TEMP, 180, 350, 0, 0);
-    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_TEMP_HIGH), siot_sensing_limits_set(&l, &c));
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_TEMP_HIGH), hold(&l, 1, 2800, 5000));
+    TEST_ASSERT_TRUE(siot_sensing_limits_active(&l, SIOT_LIMIT_HUM_HIGH));
 
-    /* switched off while active: ends at once */
-    c = cfg(SIOT_LIMIT_F_TEMP, 180, 300, 0, 0);
+    /* the humidity max moved above the reading, by less than the 3 % margin: the warning ends at once */
+    c = cfg(SIOT_LIMIT_F_TEMP | SIOT_LIMIT_F_HUM, 180, 300, 20, 52);
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_HUM_HIGH), siot_sensing_limits_set(&l, &c));
+    TEST_ASSERT_FALSE(siot_sensing_limits_active(&l, SIOT_LIMIT_HUM_HIGH));
+    TEST_ASSERT_EQUAL_HEX32(0, hold(&l, 30, 2800, 5000));
+
+    /* the max moved, the reading still above it: ended, then raised again as a new event */
+    c = cfg(SIOT_LIMIT_F_TEMP | SIOT_LIMIT_F_HUM, 180, 300, 20, 40);
     siot_sensing_limits_set(&l, &c);
-    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_TEMP_HIGH), hold(&l, 10, 3200, RH));
-    c = cfg(0, 180, 300, 0, 0);
-    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_TEMP_HIGH), siot_sensing_limits_set(&l, &c));
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_HUM_HIGH), hold(&l, 10, 2800, 5000));
+    c = cfg(SIOT_LIMIT_F_TEMP | SIOT_LIMIT_F_HUM, 180, 300, 20, 45);
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_HUM_HIGH), siot_sensing_limits_set(&l, &c));
+    TEST_ASSERT_EQUAL_HEX32(0, hold(&l, 9, 2800, 5000));
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_HUM_HIGH), hold(&l, 1, 2800, 5000));
+
+    /* only the limit that changed: the minimum and the temperature pair moving leave "umidade alta" alone */
+    c = cfg(SIOT_LIMIT_F_TEMP | SIOT_LIMIT_F_HUM, 150, 320, 10, 45);
+    TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_set(&l, &c));
+    TEST_ASSERT_TRUE(siot_sensing_limits_active(&l, SIOT_LIMIT_HUM_HIGH));
+
+    /* the minimum moved above the reading: "umidade baixa" after ten readings, "alta" untouched until its max moves */
+    c = cfg(SIOT_LIMIT_F_TEMP | SIOT_LIMIT_F_HUM, 150, 320, 60, 70);
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_HUM_HIGH), siot_sensing_limits_set(&l, &c));
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_HUM_LOW), hold(&l, 10, 2800, 5000));
+
+    /* switched off while active: ends at once; the numbers of a switched-off pair change nothing */
+    c = cfg(SIOT_LIMIT_F_TEMP, 150, 320, 60, 70);
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_HUM_LOW), siot_sensing_limits_set(&l, &c));
+    c = cfg(SIOT_LIMIT_F_TEMP, 150, 320, 30, 90);
+    TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_set(&l, &c));
 }
 
 TEST_CASE("limits: a battery unit judges two wakes in a row, never the 1 s samples", "[sensing][limits]")
