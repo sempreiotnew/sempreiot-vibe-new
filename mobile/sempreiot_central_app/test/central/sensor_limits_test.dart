@@ -221,12 +221,37 @@ void main() {
     test('steps stay inside the range and the distance of each pair', () {
       var v = warm;
       expect(v.stepTempMax(1).tMaxTenths, 310);
-      expect(v.stepTempMin(20).tMinTenths, 280); // max − 2 °C
-      expect(v.stepTempMax(-20).tMaxTenths, 200); // min + 2 °C
+      // Inside the pair's distance nothing else moves.
+      expect(v.stepTempMin(1).tMaxTenths, v.tMaxTenths);
+      expect(v.stepTempMax(-1).tMinTenths, v.tMinTenths);
+      // A value that reaches the other pushes it, 2 °C apart.
+      var p = v.stepTempMin(20);
+      expect((p.tMinTenths, p.tMaxTenths),
+          (v.tMinTenths + 200, v.tMinTenths + 220));
+      p = v.stepTempMax(-20);
+      expect((p.tMinTenths, p.tMaxTenths),
+          (v.tMaxTenths - 220, v.tMaxTenths - 200));
+      // Pushing stops where the range ends, never past it.
+      p = v.stepTempMin(1000);
+      expect((p.tMinTenths, p.tMaxTenths), (530, 550));
+      expect(p.canRaiseTempMin, isFalse);
+      p = v.stepTempMax(-1000);
+      expect((p.tMinTenths, p.tMaxTenths), (-200, -180));
+      expect(p.canLowerTempMax, isFalse);
+      expect(p.copyWith(tempOn: true).isValid, isTrue);
       expect(v.stepTempMax(100).tMaxTenths, 550);
       expect(v.stepTempMin(-100).tMinTenths, -200);
       v = v.copyWith(humOn: true);
-      expect(v.stepHumMin(100).hMin, 60); // max − 10 %
+      var h = v.stepHumMin(100); // carries the maximum, 10 % apart
+      expect((h.hMin, h.hMax), (85, 95));
+      expect(h.canRaiseHumMin, isFalse);
+      h = v.stepHumMax(-100); // carries the minimum
+      expect((h.hMin, h.hMax), (5, 15));
+      expect(h.canLowerHumMax, isFalse);
+      expect(h.isValid, isTrue);
+      // One tap past the wall: both move by one.
+      expect(
+          v.stepHumMin(v.hMax - safrLimitHumGap - v.hMin + 1).hMax, v.hMax + 1);
       expect(v.stepHumMax(100).hMax, 95);
       expect(v.stepHumMin(-100).hMin, 5);
       expect(v.canRaiseTempMax, isTrue);

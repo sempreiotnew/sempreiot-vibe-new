@@ -206,35 +206,51 @@ const limitTempStepTenths = 10;
 const limitHumStep = 1;
 
 /// The −/+ of the editor: every value stays inside §15.2 — the range of the
-/// pair and its distance to the other value of the pair.
+/// pair and its distance to the other value of the pair. A value that
+/// reaches the other one of its pair pushes it along, keeping that distance
+/// (2026-12-08; until then it stopped there): the minimum going up carries
+/// the maximum, the maximum going down carries the minimum, and each stops
+/// only where the range ends.
 extension LimitSteps on SafrLimitValues {
-  SafrLimitValues stepTempMin(int steps) => copyWith(
-        tMinTenths: _clamp(tMinTenths + steps * limitTempStepTenths,
-            safrLimitTempLoTenths, tMaxTenths - safrLimitTempGapTenths),
-      );
+  SafrLimitValues stepTempMin(int steps) {
+    final lo = _clamp(tMinTenths + steps * limitTempStepTenths,
+        safrLimitTempLoTenths, safrLimitTempHiTenths - safrLimitTempGapTenths);
+    final pushed = lo + safrLimitTempGapTenths;
+    return copyWith(
+        tMinTenths: lo, tMaxTenths: tMaxTenths < pushed ? pushed : tMaxTenths);
+  }
 
-  SafrLimitValues stepTempMax(int steps) => copyWith(
-        tMaxTenths: _clamp(tMaxTenths + steps * limitTempStepTenths,
-            tMinTenths + safrLimitTempGapTenths, safrLimitTempHiTenths),
-      );
+  SafrLimitValues stepTempMax(int steps) {
+    final hi = _clamp(tMaxTenths + steps * limitTempStepTenths,
+        safrLimitTempLoTenths + safrLimitTempGapTenths, safrLimitTempHiTenths);
+    final pushed = hi - safrLimitTempGapTenths;
+    return copyWith(
+        tMaxTenths: hi, tMinTenths: tMinTenths > pushed ? pushed : tMinTenths);
+  }
 
-  SafrLimitValues stepHumMin(int steps) => copyWith(
-        hMin: _clamp(hMin + steps * limitHumStep, safrLimitHumLo,
-            hMax - safrLimitHumGap),
-      );
+  SafrLimitValues stepHumMin(int steps) {
+    final lo = _clamp(hMin + steps * limitHumStep, safrLimitHumLo,
+        safrLimitHumHi - safrLimitHumGap);
+    final pushed = lo + safrLimitHumGap;
+    return copyWith(hMin: lo, hMax: hMax < pushed ? pushed : hMax);
+  }
 
-  SafrLimitValues stepHumMax(int steps) => copyWith(
-        hMax: _clamp(hMax + steps * limitHumStep, hMin + safrLimitHumGap,
-            safrLimitHumHi),
-      );
+  SafrLimitValues stepHumMax(int steps) {
+    final hi = _clamp(hMax + steps * limitHumStep,
+        safrLimitHumLo + safrLimitHumGap, safrLimitHumHi);
+    final pushed = hi - safrLimitHumGap;
+    return copyWith(hMax: hi, hMin: hMin > pushed ? pushed : hMin);
+  }
 
   bool get canLowerTempMin => tMinTenths > safrLimitTempLoTenths;
-  bool get canRaiseTempMin => tMinTenths < tMaxTenths - safrLimitTempGapTenths;
-  bool get canLowerTempMax => tMaxTenths > tMinTenths + safrLimitTempGapTenths;
+  bool get canRaiseTempMin =>
+      tMinTenths < safrLimitTempHiTenths - safrLimitTempGapTenths;
+  bool get canLowerTempMax =>
+      tMaxTenths > safrLimitTempLoTenths + safrLimitTempGapTenths;
   bool get canRaiseTempMax => tMaxTenths < safrLimitTempHiTenths;
   bool get canLowerHumMin => hMin > safrLimitHumLo;
-  bool get canRaiseHumMin => hMin < hMax - safrLimitHumGap;
-  bool get canLowerHumMax => hMax > hMin + safrLimitHumGap;
+  bool get canRaiseHumMin => hMin < safrLimitHumHi - safrLimitHumGap;
+  bool get canLowerHumMax => hMax > safrLimitHumLo + safrLimitHumGap;
   bool get canRaiseHumMax => hMax < safrLimitHumHi;
 
   /// Values a stored entry may carry outside the rules (a switched-off pair
