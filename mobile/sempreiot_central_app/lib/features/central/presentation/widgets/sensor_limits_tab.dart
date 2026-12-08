@@ -15,6 +15,7 @@ import '../../domain/safr/safr_v2_payloads.dart';
 import 'device_avatar.dart';
 import 'device_temp_widgets.dart';
 import 'editor_gate.dart';
+import 'limit_send_sheet.dart';
 import 'sensor_limit_widgets.dart';
 
 /// Who unlocked editing on "Configuração do sistema" (Nível 4 / Master),
@@ -308,20 +309,64 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
     }
     final role = await _role();
     if (role == null || !mounted) return;
+    await _sendAndFollow(
+      target,
+      () => ref.read(limitSaveProvider.notifier).save(target, values, role),
+    );
+  }
+
+  /// What the confirmation sheet is titled: the zone's or the device's name.
+  String _targetTitle(LimitTarget target) {
+    if (target.isZone) {
+      return ref
+              .read(labelIndexProvider)
+              .of(SafrLabelKind.zone)
+              .where((z) => z.id == target.zoneId)
+              .map((z) => z.name)
+              .firstOrNull ??
+          'zona ${target.zoneId}';
+    }
+    final node = ref
+        .read(topologyProvider)
+        .where((n) => n.mac == target.mac)
+        .firstOrNull;
+    return node == null ? target.mac! : deviceDisplayName(node);
+  }
+
+  /// Sends, and shows the sheet with every device the save reaches: one
+  /// check when the Central is sending it the limits, two when the device
+  /// confirmed. All confirmed: the sheet closes and the notice says so.
+  /// A failure is said in the sheet, with "Tentar de novo".
+  Future<void> _sendAndFollow(
+      LimitTarget target, Future<Object?> Function() send) async {
     setState(() => _busy = true);
-    final r =
-        await ref.read(limitSaveProvider.notifier).save(target, values, role);
-    if (!mounted) return;
-    setState(() => _busy = false);
-    // The status line says what came back; a notice only for a failure.
-    if (!r.ok) {
+    // Not awaited here: the sheet shows the sending itself.
+    final sending = send().whenComplete(() {
+      if (mounted) setState(() => _busy = false);
+    });
+    final allConfirmed = await showLimitSendSheet(
+      context,
+      target: target,
+      title: _targetTitle(target),
+      onRetry: () async {
+        await send();
+      },
+    );
+    if (allConfirmed) {
+      final n = ref
+          .read(limitUnitsProvider(target))
+          .where((u) => u.boardState != null)
+          .length;
       _notice(
-        r.detail == null
-            ? 'A Central não respondeu. Verifique o cabo USB.'
-            : 'A Central recusou${r.detail == SafrAckDetail.none ? '' : ': ${r.detail!.label}'}.',
-        AppNoticeKind.error,
+        n == 0
+            ? 'Limites confirmados pela Central.'
+            : n == 1
+                ? 'Limites confirmados pela Central e pelo dispositivo.'
+                : 'Limites confirmados pela Central e pelos $n dispositivos.',
+        AppNoticeKind.success,
       );
     }
+    await sending;
   }
 
   /// "Voltar ao padrão da zona": an own entry the Central holds is deleted
@@ -334,21 +379,11 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
     }
     final role = await _role();
     if (role == null || !mounted) return;
-    setState(() {
-      _busy = true;
-      _drafts.remove(target);
-    });
-    final r = await ref.read(limitSaveProvider.notifier).remove(target, role);
-    if (!mounted) return;
-    setState(() => _busy = false);
-    if (!r.ok) {
-      _notice(
-        r.detail == null
-            ? 'A Central não respondeu. Verifique o cabo USB.'
-            : 'A Central recusou${r.detail == SafrAckDetail.none ? '' : ': ${r.detail!.label}'}.',
-        AppNoticeKind.error,
-      );
-    }
+    setState(() => _drafts.remove(target));
+    await _sendAndFollow(
+      target,
+      () => ref.read(limitSaveProvider.notifier).remove(target, role),
+    );
   }
 }
 

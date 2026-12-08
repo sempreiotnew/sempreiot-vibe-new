@@ -360,6 +360,43 @@ class LimitSaveStatus {
   }
 }
 
+// ── One unit of a save, on the confirmation sheet ──────────────────────────
+
+/// Where one unit stands in a save — from what came back only.
+enum LimitUnitSend {
+  /// The Central has not confirmed the save yet: nothing was sent to it.
+  waiting,
+
+  /// The Central holds the limits and is sending them to this unit (one
+  /// check).
+  sent,
+
+  /// The unit acknowledged them (two checks).
+  confirmed,
+
+  /// It did not acknowledge within its time: offered again.
+  failed,
+}
+
+/// How long a unit has to acknowledge before the sheet says it did not.
+/// A mains unit answers in seconds; a lost frame is sent again by the
+/// Central once a minute (§15.4), so one such round fits. A battery unit
+/// takes its limits when it wakes, every 60 s (§15.7): two wakes fit.
+const limitUnitTimeoutMains = Duration(seconds: 90);
+const limitUnitTimeoutBattery = Duration(seconds: 150);
+
+/// [sent]: the Central's table holding the save arrived. [confirmed]: the
+/// unit was seen acknowledging it. [timedOut]: its time ran out since then.
+LimitUnitSend limitUnitSend({
+  required bool sent,
+  required bool confirmed,
+  required bool timedOut,
+}) {
+  if (!sent) return LimitUnitSend.waiting;
+  if (confirmed) return LimitUnitSend.confirmed;
+  return timedOut ? LimitUnitSend.failed : LimitUnitSend.sent;
+}
+
 /// One unit an entry reaches, as the screen knows it.
 class LimitUnit {
   const LimitUnit({

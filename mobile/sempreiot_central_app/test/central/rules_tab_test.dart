@@ -482,8 +482,8 @@ void main() {
         isNotNull);
     // A warning is raised (rack 2) and a limit rule exists: said, not locked.
     expect(find.byKey(RulesTab.keyWarningNow), findsOneWidget);
-    expect(
-        find.textContaining('vale a partir do próximo aviso'), findsOneWidget);
+    expect(find.textContaining('passa a valer já, também para esse aviso'),
+        findsOneWidget);
 
     // A detector in fire alarm: read-only, with the reason.
     await pump(tester, const Size(1280, 800), nodes: [

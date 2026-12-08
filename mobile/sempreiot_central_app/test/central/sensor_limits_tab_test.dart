@@ -20,6 +20,7 @@ import 'package:sempreiot_central_app/features/central/domain/rules/cause_rules.
 import 'package:sempreiot_central_app/features/central/domain/safr/safr_v2_payloads.dart';
 import 'package:sempreiot_central_app/features/central/presentation/screens/system_config_screen.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/device_menu.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/limit_send_sheet.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/sensor_limit_widgets.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/sensor_limits_tab.dart';
 
@@ -74,11 +75,13 @@ void main() {
   };
 
   late StateProvider<LimitTable> table;
+  late StateProvider<List<TopologyNode>> topo;
   late _FakeDownlink link;
 
   Future<void> pump(WidgetTester tester, Size size,
       {int tab = SystemConfigScreen.tabLimits,
       Widget? home,
+      List<TopologyNode>? nodes,
       bool phone = false}) async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
@@ -87,11 +90,12 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     table = StateProvider<LimitTable>((_) => const LimitTable(rev: 1));
+    topo = StateProvider<List<TopologyNode>>((_) => nodes ?? mesh);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           appDatabaseProvider.overrideWithValue(db),
-          topologyProvider.overrideWithValue(mesh),
+          topologyProvider.overrideWith((ref) => ref.watch(topo)),
           labelIndexProvider.overrideWithValue(const LabelIndex({
             (1, 1): 'Sala de servidores',
             (1, 2): 'Zona A — Térreo',
@@ -242,6 +246,186 @@ void main() {
     await tester.pump(LimitSaveController.unitsSettle);
     await tester.pump(const Duration(milliseconds: 50));
     expect(status(), startsWith('Confirmado pela Central e pelo detector'));
+  });
+
+  group('the sheet that follows a save', () {
+    const waiting = 0x21; // PENDING_LIMITS raised by the Central
+    const leafMac = '5A:46:52:00:00:0D';
+    TopologyNode leaf({required bool pending}) => TopologyNode(
+          mac: leafMac,
+          role: SafrNodeRole.leaf,
+          layer: 3,
+          parentMac: rack,
+          rssi: -60,
+          batteryPct: 90,
+          online: true,
+          lastSeenAt: DateTime.now().toUtc(),
+          alarmLatched: false,
+          name: 'Detector — porta',
+          zoneId: 1,
+          boardState: SafrDeviceState.online,
+          boardFlags: pending ? waiting : 0x01,
+          caps: SafrCaps.temperature | SafrCaps.humidity,
+          productCode: 0x02FF,
+        );
+    List<TopologyNode> zone({required bool rackPending, bool? leafPending}) => [
+          node(rack, 'Detector — rack 2',
+              caps: SafrCaps.temperature | SafrCaps.humidity,
+              flags: rackPending ? waiting : 0x01),
+          ...mesh.skip(1),
+          if (leafPending != null) leaf(pending: leafPending),
+        ];
+
+    Future<ProviderContainer> saveZone(WidgetTester tester) async {
+      await open(tester, find.byKey(SensorLimitsTab.zoneKey(1)));
+      final save = find.byKey(SensorLimitsTab.keySave);
+      final container = ProviderScope.containerOf(tester.element(save));
+      await tester.tap(find.byType(Switch).first);
+      await tester.pump();
+      await reveal(tester, save);
+      await tester.tap(save);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      return container;
+    }
+
+    Future<void> tableBack(WidgetTester tester, ProviderContainer c) async {
+      c.read(table.notifier).state = LimitTable(
+        rev: (c.read(table).rev ?? 0) + 1,
+        zones: {1: link.sent.last.values},
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
+    void confirms(ProviderContainer c, String mac, List<TopologyNode> now) {
+      c.read(topo.notifier).state = now;
+      c.read(limitSaveProvider.notifier).pendingLimitsChanged(mac, false);
+    }
+
+    IconData mark(WidgetTester tester, String mac) => tester
+        .widget<Icon>(find.descendant(
+            of: find.byKey(LimitSendSheet.unitKey(mac)),
+            matching: find.byWidgetPredicate((w) =>
+                w is Icon &&
+                (w.icon == Icons.schedule_rounded ||
+                    w.icon == Icons.done_rounded ||
+                    w.icon == Icons.done_all_rounded ||
+                    w.icon == Icons.error_rounded))))
+        .icon!;
+    String headline(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(LimitSendSheet.keyStatus)).data!;
+
+    testWidgets(
+        'one check when the Central sends, two when the unit confirms; '
+        'all confirmed: it closes and says so', (tester) async {
+      await pump(tester, const Size(1280, 800), nodes: zone(rackPending: true));
+      final c = await saveZone(tester);
+      // Only the unit that takes limits is listed — never the siren.
+      expect(find.byKey(LimitSendSheet.unitKey(rack)), findsOneWidget);
+      expect(find.byKey(LimitSendSheet.unitKey(siren)), findsNothing);
+      expect(headline(tester), 'Enviando à Central…');
+      expect(mark(tester, rack), Icons.schedule_rounded);
+
+      await tableBack(tester, c);
+      expect(mark(tester, rack), Icons.done_rounded);
+      expect(headline(tester), contains('0 de 1 dispositivo confirmou'));
+      // Its flag is still raised: nothing is assumed after the settle time.
+      await tester.pump(LimitSaveController.unitsSettle);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(mark(tester, rack), Icons.done_rounded);
+      expect(find.byKey(LimitSendSheet.keyRetry), findsNothing);
+
+      confirms(c, rack, zone(rackPending: false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(LimitSendSheet), findsNothing);
+      expect(find.text('Limites confirmados pela Central e pelo dispositivo.'),
+          findsOneWidget);
+    });
+
+    testWidgets(
+        'a unit that does not confirm in its time: said, and '
+        '"Tentar de novo" sends the save again', (tester) async {
+      await pump(tester, const Size(1280, 800), nodes: zone(rackPending: true));
+      final c = await saveZone(tester);
+      await tableBack(tester, c);
+      await tester.pump(limitUnitTimeoutMains - const Duration(seconds: 1));
+      expect(mark(tester, rack), Icons.done_rounded);
+      await tester.pump(const Duration(seconds: 2));
+      expect(mark(tester, rack), Icons.error_rounded);
+      expect(headline(tester), contains('1 dispositivo não confirmou'));
+      expect(link.sent, hasLength(1));
+
+      await tester.tap(find.byKey(LimitSendSheet.keyRetry));
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(link.sent, hasLength(2));
+      expect(link.sent.last, link.sent.first);
+      // Sent again: its time counts again, one check.
+      await tableBack(tester, c);
+      expect(mark(tester, rack), Icons.done_rounded);
+      expect(find.byKey(LimitSendSheet.keyRetry), findsNothing);
+
+      confirms(c, rack, zone(rackPending: false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(LimitSendSheet), findsNothing);
+    });
+
+    testWidgets('a battery unit is waited for past the mains time',
+        (tester) async {
+      await pump(tester, const Size(1280, 800),
+          nodes: zone(rackPending: true, leafPending: true));
+      final c = await saveZone(tester);
+      await tableBack(tester, c);
+      expect(headline(tester), contains('Dispositivo Bateria'));
+      confirms(c, rack, zone(rackPending: false, leafPending: true));
+      await tester.pump(limitUnitTimeoutMains + const Duration(seconds: 1));
+      // The mains time is over; the battery unit's is not.
+      expect(mark(tester, rack), Icons.done_all_rounded);
+      expect(mark(tester, leafMac), Icons.done_rounded);
+      expect(find.byKey(LimitSendSheet.keyRetry), findsNothing);
+      await tester.pump(limitUnitTimeoutBattery - limitUnitTimeoutMains);
+      expect(mark(tester, leafMac), Icons.error_rounded);
+      expect(find.byKey(LimitSendSheet.keyRetry), findsOneWidget);
+      // It woke late and took them: confirmed all the same, and it closes.
+      confirms(c, leafMac, zone(rackPending: false, leafPending: false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(LimitSendSheet), findsNothing);
+      expect(
+          find.text('Limites confirmados pela Central e pelos 2 dispositivos.'),
+          findsOneWidget);
+    });
+
+    testWidgets('closed by hand: nothing stops, the status line goes on',
+        (tester) async {
+      await pump(tester, const Size(1280, 800), nodes: zone(rackPending: true));
+      final c = await saveZone(tester);
+      await tableBack(tester, c);
+      await tester.tap(find.byTooltip('Fechar'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(LimitSendSheet), findsNothing);
+      String status() =>
+          tester.widget<Text>(find.byKey(LimitStatusLine.keyText)).data!;
+      expect(status(), contains('enviando aos detectores (0 de 1)'));
+      confirms(c, rack, zone(rackPending: false));
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(status(), startsWith('Confirmado pela Central e pelo detector'));
+    });
+
+    for (final s in sizes.entries) {
+      testWidgets('laid out without overflow — ${s.key}', (tester) async {
+        await pump(tester, s.value,
+            nodes: zone(rackPending: true, leafPending: true));
+        final c = await saveZone(tester);
+        expect(tester.takeException(), isNull);
+        await tableBack(tester, c);
+        await tester.pump(limitUnitTimeoutBattery + const Duration(seconds: 1));
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(LimitSendSheet.keyRetry), findsOneWidget);
+      });
+    }
   });
 
   testWidgets(

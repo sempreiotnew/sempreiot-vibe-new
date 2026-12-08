@@ -345,7 +345,9 @@ Mockup: the Design canvas "Configuração do sistema" (claude.ai artifact
    them and checks them on its 60 s wake.
 5. **Every screen shows the configuration as the Central confirmed it**, never as typed: "Enviando à
    Central…" → "✓ Confirmado pela Central"; for limits a second step for the units ("bateria recebe
-   ao acordar, até 60 s").
+   ao acordar, até 60 s") and, since 2026-12-08, a sheet that lists every device of the save with one
+   check (the Central is sending it) and two (the device confirmed), "Tentar de novo" for a device
+   that did not confirm in 90 s (mains) / 150 s (battery) — `docs/others/app-sempreiot-central.md`.
 6. **The real 3D models** (`DeviceModelAvatar`, `assets/models/`) draw the units on these screens,
    not generic icons.
 7. **Doors, when they come:** the lock wired fail-safe (opens when power is cut — firmware alone

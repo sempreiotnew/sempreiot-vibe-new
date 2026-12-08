@@ -390,9 +390,8 @@ class _RulesTabState extends ConsumerState<RulesTab>
             child: Text(
               'Há um aviso de limite ativo agora '
               '(${warningNow.take(3).join(', ')}'
-              '${warningNow.length > 3 ? '…' : ''}). Uma regra alterada '
-              'vale a partir do próximo aviso: o que já está tocando não '
-              'muda.',
+              '${warningNow.length > 3 ? '…' : ''}). Uma regra salva ou '
+              'ligada agora passa a valer já, também para esse aviso.',
             ),
           ),
           const SizedBox(height: 12),
