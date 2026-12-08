@@ -24,7 +24,7 @@ idf_component_register(SRCS "test_main.c"
                             "test_siren.c"
                             "test_support.c"
                        INCLUDE_DIRS "."
-                       PRIV_REQUIRES unity mbedtls siot_safr siot_util siot_evbus siot_version siot_provisioning siot_link siot_leaf_proto siot_ota_proto siot_sensing
+                       PRIV_REQUIRES unity mbedtls siot_safr siot_util siot_evbus siot_version siot_provisioning siot_link siot_leaf_proto siot_ota_proto siot_sensing siot_sensing_limits
                                     siot_limits siot_coordinator siot_devtab siot_rules siot_siren
                        # TEST_CASE registers through a constructor in an otherwise
                        # unreferenced object: force every object of this archive in.

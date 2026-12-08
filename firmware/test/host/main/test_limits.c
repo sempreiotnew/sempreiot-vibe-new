@@ -293,3 +293,33 @@ TEST_CASE("limits: a battery unit judges two wakes in a row, never the 1 s sampl
     TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_TEMP_HIGH),
                             siot_sensing_limits_sample(&l, true, true, false, 2500, RH));
 }
+
+TEST_CASE("limits: a battery unit's humidity — two wakes, one lost read starts over, a changed limit is judged again",
+          "[sensing][limits]")
+{
+    /* §15.7 */
+    siot_sensing_limits_t l;
+    siot_sensing_limits_init(&l, true);
+    siot_limits_cfg_t c = cfg(SIOT_LIMIT_F_HUM, 0, 0, 30, 60);
+    siot_sensing_limits_set(&l, &c);
+    /* one wake above, one failed read, one above: the count started over */
+    TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_sample(&l, true, true, false, 2500, 7000));
+    TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_sample(&l, true, false, false, 0, 0));
+    TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_sample(&l, true, true, false, 2500, 7000));
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_HUM_HIGH),
+                            siot_sensing_limits_sample(&l, true, true, false, 2500, 7000));
+    /* the same limits from the mailbox again: nothing */
+    TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_set(&l, &c));
+    /* the maximum changed, the reading still above it: ended on that wake, raised again by the next two */
+    c = cfg(SIOT_LIMIT_F_HUM, 0, 0, 30, 65);
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_HUM_HIGH), siot_sensing_limits_set(&l, &c));
+    TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_sample(&l, true, true, false, 2500, 7000));
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_HUM_HIGH),
+                            siot_sensing_limits_sample(&l, true, true, false, 2500, 7000));
+    /* the minimum: below it on two wakes */
+    c = cfg(SIOT_LIMIT_F_HUM, 0, 0, 75, 90);
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_CLEAR(SIOT_LIMIT_HUM_HIGH), siot_sensing_limits_set(&l, &c));
+    TEST_ASSERT_EQUAL_HEX32(0, siot_sensing_limits_sample(&l, true, true, false, 2500, 7000));
+    TEST_ASSERT_EQUAL_HEX32(SIOT_LIMIT_ACT_RAISE(SIOT_LIMIT_HUM_LOW),
+                            siot_sensing_limits_sample(&l, true, true, false, 2500, 7000));
+}

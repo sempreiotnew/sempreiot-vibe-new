@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.16)
 list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/../../components/core"
                                  "${CMAKE_CURRENT_LIST_DIR}/../../components/net"   # siot_provisioning: crypto only on linux
                                  "${CMAKE_CURRENT_LIST_DIR}/../../components/features/siot_sensing"   # the one feature with a pure-C half (the rules)
+                                 "${CMAKE_CURRENT_LIST_DIR}/../../components/features/siot_sensing_limits"   # the user's limits as a unit judges them: pure C
                                  "${CMAKE_CURRENT_LIST_DIR}/../../components/platform/siot_limits"    # the board's limit table: pure-C half
                                  "${CMAKE_CURRENT_LIST_DIR}/../../components/platform/siot_rules"     # the board's rule and action tables: pure-C half
                                  "${CMAKE_CURRENT_LIST_DIR}/../../components/features/siot_siren"     # the sounder's state machine: pure-C half

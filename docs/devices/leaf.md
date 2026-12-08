@@ -145,6 +145,7 @@ version (a leaf otherwise announces once per installation); no ACK → rollback,
 | 4.2 | Missing | 180 s | Board table supports role 2 today |
 | 5.3 | Test button | Walk test or survey, decided by state, always sends | Specified (spec §12.8) |
 | 5.5 | Smoke / heat detection | ADPD188BI + HDC2080, pre-alarm trend, raw values reported | Planned (sensing phase) |
+| 5.13 | Limites dos sensores | The user's minimum / maximum temperature and humidity (protocol §15.7): states `CAPS` in `NAME_ANNOUNCE`; `SET_LIMITS` comes from the parent's mailbox and is confirmed on the wake that takes it (≤ ~60 s after Salvar); **one reading per 60 s wake, two wakes in a row to raise or clear** (60–120 s after the crossing); the ALERT / OK events go through the outbox, so one raised with no parent is told late, not lost; limits in NVS, decisions in RTC memory (a power-on starts "inside"). No LED of its own, no fire-alarm link | **Written 2026-12-08, not run on units** (`siot_sensing_leaf`, `siot_leafcore_set_sensing`) |
 | 5.8 | Battery and tamper | `BATT_LOW` at ≥ 7 days remaining (NFPA), ~30 days target (EN 54-25); `BATT_CRITICAL`; `TAMPER` | Planned Phase 2+ |
 | 7.1 | Rename / decommission | Via mailbox, next wake; retire / replace / forget immediate | Specified (spec §12.5) |
 | 7.3 | Channel change | `CHANNEL` in every parent ACK | Specified (spec §12.4) |

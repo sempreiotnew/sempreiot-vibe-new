@@ -24,6 +24,7 @@
 #if CONFIG_SIOT_FEATURE_OTA
 #include "siot_ota_leaf.h"
 #include "siot_sensor.h"
+#include "siot_sensing_leaf.h"
 #endif
 
 static const char *TAG = "leaf";
@@ -105,5 +106,6 @@ void app_main(void)
         }
 #endif
     }
+    if (has_code) ESP_ERROR_CHECK(siot_sensing_leaf_init());        /* the user's limits (protocol §15.7) */
     siot_leafcore_run(has_code);                                    /* 10: never returns */
 }

@@ -31,4 +31,6 @@ that is on by default, because every product image must be updatable.
 
 `siot_siren` (2026-12-01, protocol §14.13, v3.18; written, not run on units): the sounder on a unit — `SOUND`, `SILENCE`, `RESET`, what replaces what, the timed stop, the three patterns on the product's optional `sounder` pin (`tools/pinmap/pinmap.yaml`; none today: state only), `OUT_STATE` bits 4–6 in the heartbeat and `CAPS` SOUNDER. Node image, behind `CONFIG_SIOT_FEATURE_SIREN`; active only on a siren (`0x0201`) and on the bench devkit (`0x02FF`). `src/siren_logic.c` is the pure half, host-tested in `test_siren.c`; hooks: `siot_netcore_set_sounder_hook`, `siot_netcore_set_out_state`, `siot_netcore_add_caps`. It never touches the status LED.
 
-Planned: `siot_sensing`, `siot_alarm_engine`.
+`siot_sensing_limits` (2026-11-30; a component of its own since 2026-12-08): the user's temperature / humidity limits as a unit judges them (protocol §15.5) — pure C, host-tested in `test_limits.c`, shared by the two below. `siot_sensing` (mains units: 1 s samples, `siot_netcore`). `siot_sensing_leaf` (2026-12-08, protocol §15.7; written, not run on units): the battery unit's side — `CAPS` in its `NAME_ANNOUNCE`, `SET_LIMITS` from the parent's mailbox, one reading per 60 s wake and two wakes to decide, the events through the outbox; limits in NVS, decisions in RTC memory; hooks: `siot_leafcore_set_sensing`, `siot_leafcore_raise_event`.
+
+Planned: `siot_alarm_engine`; the battery unit's heat rules (phase 5 brief §5.3).

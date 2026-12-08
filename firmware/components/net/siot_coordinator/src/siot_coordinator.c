@@ -560,6 +560,8 @@ static void adopt_name_announce(const siot_safr_frame_t *f, uint8_t role)
     name[n] = '\0';
     memcpy(address, &f->payload[2 + n], z);
     address[z] = '\0';
+    siot_devtab_entry_t before;
+    const bool known = siot_devtab_get(f->src_mac, now_ms(), &before);
     siot_devtab_announce(f->src_mac, name, role);
     if (siot_coordinator_adopt_address(f->src_mac, address)) {
         send_device_table(0, SAFR_BCAST_MAC, now_ms()); /* the tablet sees it now, not at its next sync */
@@ -584,9 +586,19 @@ static void adopt_name_announce(const siot_safr_frame_t *f, uint8_t role)
 
     /* v3.17 §15.4: every NAME_ANNOUNCE (a mains unit's boot, a battery unit's
      * bind) gets the unit its limits again — it repairs a replaced or
-     * reflashed unit. Only a unit with a sensor (CAPS). */
+     * reflashed unit. Only a unit with a sensor (CAPS).
+     * §15.7: a battery unit also says its name every ~10 min as insurance
+     * (§12.9). That one changes nothing and must not cost it a mailbox frame
+     * and the tablet a "pending" every 10 minutes: an announce from a battery
+     * unit that was ONLINE, has confirmed its limits and says the same CAPS
+     * and firmware as before sends nothing. One that was missing, is new,
+     * changed image or sensors, or still owes its ACK is sent them. */
     const int64_t t = now_ms();
-    if (coord_limits_refresh(f->src_mac, t)) push_device_table_page_of(f->src_mac, t);
+    siot_devtab_entry_t after;
+    const bool repeat = role == SAFR_ROLE_LEAF && known && before.state == SIOT_DEV_ONLINE &&
+                        !(before.flags & SIOT_DEV_F_PENDING_LIMITS) && siot_devtab_get(f->src_mac, t, &after) &&
+                        after.caps == before.caps && strcmp(after.fw, before.fw) == 0;
+    if (!repeat && coord_limits_refresh(f->src_mac, t)) push_device_table_page_of(f->src_mac, t);
 }
 
 static void handle_uplink(const siot_safr_frame_t *f, const uint8_t *raw, size_t raw_len, bool dup)

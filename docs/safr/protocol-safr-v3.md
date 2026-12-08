@@ -104,7 +104,10 @@ here. Do **not** keep divergent layout comments in code — cite this file inste
   Revision **3.20** (2026-12-08) changes no frame: **a change is judged against what is active now**.
   A rule that is saved or switched on while its cause is already there starts at once (§14.10 item 11,
   board only), and a unit whose limit changed ends the warning of that limit and judges the new value
-  from nothing (§15.5, mains units). `VER` unchanged; a unit on an older image keeps the 3.17 behaviour.
+  from nothing (§15.5). Also in 3.20: **battery units take and judge limits** (§15.7) — their
+  `NAME_ANNOUNCE` states `CAPS`, `SET_LIMITS` reaches them through the parent's mailbox, one reading
+  per 60 s wake and two wakes to decide. `VER` unchanged; a unit on an older image keeps the 3.17
+  behaviour.
 - Status: implemented (uplink + downlink + journal backfill); v3.2 additions: implemented, bench pending;
   v3.3: implemented; **v3.4: specified, firmware Phase 2 (`docs/phases-development/phase2-leaf-brief.md`)**
 - Supersedes: SAFR v2 (`VER = 0x02` — decode-only for stored packets) and
@@ -2685,7 +2688,7 @@ On the full-resolution reading, never by the central:
   warning lasts stops for the count (10 s on a mains unit) and starts again. The numbers of a pair
   whose flag is clear are not a limit: changing them moves nothing. Until v3.20 a warning ended on a
   change only when its flag was cleared or the reading was inside the new value with its margin.
-- **State:** RAM on a mains unit (a restart starts "inside"), RTC memory on a battery unit.
+- **State:** RAM on a mains unit (a restart starts "inside"), RTC memory on a battery unit (§15.7).
 - **LED:** none of its own. The EVENT is a message frame like any other (blue 500 ms when sent, cyan
   when the central's ACK comes back — reference §3.7 row 7.7, unchanged).
 
@@ -2697,6 +2700,58 @@ On the full-resolution reading, never by the central:
 - A rule whose cause is one of these events ("QUANDO temperatura alta em …") is a `LIMIT` rule of §14
   *(v3.18)*. The unit also carries its active warnings in `OUT_STATE` (§7.3), and the central takes
   that byte as the truth: a warning whose event was lost appears, one whose end was lost goes.
+
+### 15.7 Battery units *(v3.20, 2026-12-08)*
+
+A battery unit that has the sensor takes the same limits as a mains unit and judges them itself. What
+differs comes from its sleep (§12): it is awake for a moment every 60 s.
+
+- **It says what it measures.** Its `NAME_ANNOUNCE` (§7.11) carries `CAPS` — `TEMPERATURE` and
+  `HUMIDITY` when the HDC2080 is found, `0` otherwise. An older battery image states no `CAPS` and is
+  never sent limits (§15.4).
+- **How the limits reach it.** The board sends `SET_LIMITS` to the unit's MAC as to any other; the
+  unit's parent keeps the frame in its mailbox (§12.5, 180 s) and hands it over right after the unit's
+  next heartbeat. The unit validates, stores and applies it and ACKs **on that wake**, so the board's
+  `PENDING_LIMITS` clears **up to about 60 s** after the change — longer when a wake is lost, the
+  mailbox entry runs out or the unit has no parent: the board sends again on a later frame of the
+  unit, at most once a minute (§15.4). A newer `SET_LIMITS` replaces an older one still in the
+  mailbox. The unit judges a repeated `SET_LIMITS` again instead of answering "OK, duplicate": the
+  same limits move nothing (§15.5) and a refused frame is refused again.
+- **One reading per wake, two wakes to decide.** At every wake that is not a button press the unit
+  takes **one** reading, before its heartbeat, and feeds it to the rule of §15.5: a limit is raised —
+  and cleared — by **2 consecutive wakes** that agree. So a warning starts **between about 60 s and
+  120 s** after the reading crosses the limit, and ends the same way.
+  *Why not several readings in one wake (asked 2026-12-08):* temperature and humidity move over
+  minutes, so readings taken a second apart say the same thing — they would confirm a number, not a
+  condition, and each one keeps the ESP awake. What tells "the room is too humid" from "somebody
+  opened the door" is **time**, and the second wake gives 60 s of it for nothing. One reading per
+  wake is also what the heartbeat already carries, so the chart and the decision agree.
+- **Events.** A limit EVENT (ALERT to raise, OK to clear, §15.5) is put in the unit's **outbox**
+  (§12.6): it leaves on the same wake, before the heartbeat, when the parent answers, and waits in
+  flash for a parent otherwise — a warning raised while the unit is out of reach is told late, not
+  lost. One raised by a `SET_LIMITS` from the mailbox (a changed limit ends its warning, §15.5)
+  leaves on that wake too.
+- **What is kept where.** The limits: flash (NVS), as received — written only when they changed; they
+  outlive a battery change. What the unit has decided (which warnings are raised, the wake counts):
+  RTC memory — it outlives the sleep, not a power-on or a change of image, after which the unit
+  starts "inside" and a warning still true is raised again by its next two wakes (a second ALERT;
+  no OK is sent for the one that was forgotten).
+- **No `OUT_STATE`.** Its heartbeat stays 24 bytes (§7.3): the board knows a battery unit's warnings
+  from its events alone (§14.10 items 7, 10 and 11), and a battery cause reports its end at its next
+  wake (§14.10 item 9).
+- **Not suspended.** The battery image has no fire-alarm or sensor-fault state yet (phase 5 brief
+  §5.3): the "not evaluated while…" rule of §15.5 comes with them.
+- **The board and the unit's periodic name.** A battery unit says its name again every ~10 minutes as
+  insurance (§12.9). That announce does **not** send its limits again when the unit was ONLINE, owes
+  no ACK (`PENDING_LIMITS` clear) and states the same `CAPS` and firmware as before — otherwise
+  every battery unit would take a mailbox frame, and show as "pending" on the tablet, every 10
+  minutes. A unit that is new, was missing, changed image or sensors, or still owes its ACK is sent
+  them. Known gap: a battery unit erased by its own button and provisioned again **while the board
+  still shows it ONLINE** (within its 180 s) gets its limits only at the next change of them.
+- **The tablet.** After Salvar a battery unit's confirmation takes **one wake (≤ ~60 s), two when the
+  first is missed**: the app waits for it before saying a unit did not confirm.
+- **Status:** written 2026-12-08 (`siot_sensing_leaf`, `siot_leafcore` hooks), host-tested judging
+  (`test_limits.c`), leaf / node / board images build; **not run on units**.
 
 ---
 

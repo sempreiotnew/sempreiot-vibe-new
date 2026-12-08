@@ -131,6 +131,7 @@ static int8_t          s_parent_rssi;  /* ...at this signal */
 static esp_sleep_wakeup_cause_t s_sim_cause = ESP_SLEEP_WAKEUP_UNDEFINED;
 static volatile bool s_tap_flag;
 static siot_leafcore_ota_t s_ota; /* §13.5 hooks, all optional */
+static siot_leafcore_sensing_t s_sensing; /* §15.7 hooks, all optional */
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -352,10 +353,15 @@ static void pump(uint32_t ms)
 
 static uint8_t leaf_level(void) { return s_rtc.parent_layer == 0xFF ? 2 : (uint8_t)(s_rtc.parent_layer + 1); }
 
+static void send_ack_detail(uint16_t acked_msg_id, uint8_t status, uint8_t detail, const uint8_t dst[6])
+{
+    uint8_t p[4] = {(uint8_t)(acked_msg_id >> 8), (uint8_t)acked_msg_id, status, detail};
+    siot_safr_send(dst, SAFR_MSG_ACK, siot_safr_next_msg_id(), 0, p, sizeof(p));
+}
+
 static void send_ack(uint16_t acked_msg_id, uint8_t status, const uint8_t dst[6])
 {
-    uint8_t p[4] = {(uint8_t)(acked_msg_id >> 8), (uint8_t)acked_msg_id, status, 0x00};
-    siot_safr_send(dst, SAFR_MSG_ACK, siot_safr_next_msg_id(), 0, p, sizeof(p));
+    send_ack_detail(acked_msg_id, status, SAFR_ACK_D_NONE, dst);
 }
 
 static void apply_leaf_ack(const siot_leaf_ack_t *a)
@@ -466,7 +472,7 @@ static bool send_acked(uint8_t msg_type, const uint8_t *payload, size_t len, uin
 
 static bool emit_name_announce(void)
 {
-    uint8_t p[1 + SIOT_NAME_MAX_LEN + 1 + SIOT_ZONE_MAX_LEN + 1 + SAFR_PRODUCT_MAX_LEN];
+    uint8_t p[1 + SIOT_NAME_MAX_LEN + 1 + SIOT_ZONE_MAX_LEN + 1 + SAFR_PRODUCT_MAX_LEN + SAFR_CAPS_LEN];
     const uint8_t name_len = (uint8_t)strnlen(s_code->name, SIOT_NAME_MAX_LEN);
     const uint8_t zone_len = (uint8_t)strnlen(s_code->zone, SIOT_ZONE_MAX_LEN);
     size_t off = 0;
@@ -475,6 +481,8 @@ static bool emit_name_announce(void)
     p[off++] = SAFR_ROLE_LEAF;
     off += siot_safr_put_product(&p[off], siot_board_def_product(), siot_board_def()->hw_rev,
                                  siot_version_string()); /* v3.5: what this unit is and runs */
+    siot_put_u16(&p[off], s_sensing.caps ? s_sensing.caps() : 0); /* v3.17 CAPS: its sensors (§15.7) */
+    off += SAFR_CAPS_LEN;
     /* §12.9 (2026-10-31): the frame asks for the parent's hop ACK, and only
      * that ACK — from a parent that has a path to the board — counts as
      * announced. The MAC-layer ACK alone said "the radio heard it" and a
@@ -516,10 +524,19 @@ static void on_command(const siot_safr_frame_t *f, const uint8_t *raw, size_t ra
     if (2 + alen > f->payload_len) return;
     const bool ack_req = (f->flags & SAFR_F_ACK_REQ) != 0;
     ESP_LOGI(TAG, "COMMAND 0x%02X msg_id %u%s", cmd, f->msg_id, dup ? " (dup)" : "");
-    if (dup) { if (ack_req) send_ack(f->msg_id, SAFR_ACK_OK, f->src_mac); return; }
+    /* SET_LIMITS is judged again on a repeat: the same limits move nothing
+     * (§15.5), and the board must hear the same answer — never an OK for a
+     * frame that was refused. */
+    if (dup && cmd != SAFR_CMD_SET_LIMITS) { if (ack_req) send_ack(f->msg_id, SAFR_ACK_OK, f->src_mac); return; }
 
     uint8_t status = SAFR_ACK_OK;
+    uint8_t detail = SAFR_ACK_D_NONE;
     switch (cmd) {
+    case SAFR_CMD_SET_LIMITS: /* v3.17 §15.4, a battery unit's since §15.7: never broadcast */
+        if (!siot_mac_eq(f->dst_mac, s_my_mac)) { status = SAFR_ACK_ERROR; detail = SAFR_ACK_D_BAD_ARGS; break; }
+        if (s_sensing.on_set_limits == NULL) { status = SAFR_ACK_ERROR; detail = SAFR_ACK_D_NO_SENSOR; break; }
+        status = s_sensing.on_set_limits(args, alen, &detail);
+        break;
     case SAFR_CMD_IDENTIFY: {
         const uint8_t s = alen >= 1 && args[0] ? args[0] : SIOT_LED_IDENTIFY_DEFAULT_S;
         const siot_evt_identify_t ev = {.seconds = s};
@@ -562,7 +579,7 @@ static void on_command(const siot_safr_frame_t *f, const uint8_t *raw, size_t ra
     default:
         status = SAFR_ACK_ERROR;
     }
-    if (ack_req) send_ack(f->msg_id, status, f->src_mac);
+    if (ack_req) send_ack_detail(f->msg_id, status, detail, f->src_mac);
     if (cmd == SAFR_CMD_SET_DEVICE && status == SAFR_ACK_OK) s_rtc.announced = false; /* sent at this wake's announce point */
 }
 
@@ -844,6 +861,22 @@ static bool send_acked(uint8_t msg_type, const uint8_t *payload, size_t len, uin
     return s_ack_hop;
 }
 
+void siot_leafcore_set_sensing(const siot_leafcore_sensing_t *hooks)
+{
+    if (hooks) s_sensing = *hooks;
+    else memset(&s_sensing, 0, sizeof(s_sensing));
+}
+
+void siot_leafcore_raise_event(uint8_t evt_type, uint8_t evt_code)
+{
+    if (s_code == NULL) return; /* no installation code: nobody to tell */
+    uint8_t ev[17];
+    build_event(ev, evt_type, evt_code);
+    ESP_LOGW(TAG, "event type %u code 0x%02X dev_seq %u -> outbox", evt_type, evt_code, siot_get_u16(&ev[15]));
+    if (siot_leaf_outbox_push(&s_rtc.outbox, ev)) ESP_LOGW(TAG, "outbox full: oldest non-alarm dropped");
+    outbox_save();
+}
+
 void siot_leafcore_set_ota(const siot_leafcore_ota_t *hooks)
 {
     if (hooks) s_ota = *hooks;
@@ -961,6 +994,9 @@ static bool heartbeat_cycle(void)
     if (s_mailbox_total) ESP_LOGW(TAG, "mailbox: drained %d of %d in %lld ms", s_mailbox_total - s_mailbox_left, s_mailbox_total,
                                   (long long)(now_ms() - drain_start));
     else ESP_LOGI(TAG, "mailbox: empty (nothing waiting for me)");
+    /* A mailbox frame can raise an event (SET_LIMITS ends a warning whose limit
+     * changed, §15.5): it leaves on this wake, not a minute later. */
+    if (siot_leaf_outbox_count(&s_rtc.outbox) > 0) drain_outbox();
     return true;
 }
 
@@ -1189,6 +1225,10 @@ static void one_wake(esp_sleep_wakeup_cause_t cause)
         s_rtc.verdict_pending = false; /* a unit that just changed firmware is not freshly provisioned */
     }
     if (cause == ESP_SLEEP_WAKEUP_EXT1) { button_wake(); return; }
+
+    /* §15.7: the user's limits are judged on this wake's reading, before the
+     * heartbeat — an event it raises goes out with the outbox, ahead of it. */
+    if (s_sensing.on_wake) s_sensing.on_wake();
 
     bool heard = false;
     if (s_rtc.bind == BIND_BOUND) {
