@@ -77,3 +77,5 @@ build-*/
 
 
 firmware/apps/board/*.log
+# Claude Code worktrees: separate working copies, never part of the repo
+.claude/worktrees/
