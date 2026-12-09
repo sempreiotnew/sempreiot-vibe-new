@@ -176,6 +176,10 @@ String? heatAlarmWords(SafrEventCode code, int? tempTenths) {
 /// is in alarm because it was told to sound.
 const sounderOnWords = 'Sirene acionada';
 
+/// v3.21: that alarm ended by itself — the sound was for a time, or for as
+/// long as its cause lasted (EVENT OK SOUNDER_ON).
+const sounderOffWords = 'Sirene desligada — o alarme dela terminou';
+
 /// Why an alarm is held, in words, when its code says so: a heat alarm with
 /// its reading ([heatAlarmWords]) or a siren that was told to sound. Null
 /// for a code that says no more than "em alarme".

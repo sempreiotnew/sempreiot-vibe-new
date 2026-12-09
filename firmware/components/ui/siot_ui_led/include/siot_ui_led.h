@@ -16,6 +16,10 @@
  *   ALARM_SET              red blink, 500 ms on / 500 ms off, until
  *                          ALARM_CLEARED (was red solid until 2026-11-11);
  *                          not the factory red, a 250 ms flash every 5 s
+ *   SOUNDER (evacuate/alert) red FAST blink, 200 ms on / 200 ms off, while
+ *                          this unit's sounder rings (v3.21 §14.13) — it
+ *                          wins over the alarm blink; silent again: the
+ *                          alarm blink if still in alarm, else the state's
  *   IDENTIFY               blue blink, 1 s period, for N s (default 3)
  *   SURVEY_HEARD           passive unit: 1 s solid in the colour of the RSSI it
  *                          heard the probe at (green ≥ −75, yellow ≥ −85, red)
@@ -68,6 +72,7 @@ typedef enum {
     SIOT_LED_YELLOW_SOLID,    /* survey: only weak answers (lifecycle §6) */
     SIOT_LED_WHITE_BREATHE,   /* configured, finding the network: slow dim fade, never a blink */
     SIOT_LED_RED_ALARM_BLINK, /* in alarm: 500 ms on / 500 ms off until RESET */
+    SIOT_LED_RED_SOUND_BLINK, /* its sounder is ringing now: SIOT_LED_SOUND_MS on / off (v3.21) */
 } siot_led_pattern_t;
 
 #define SIOT_LED_SURVEY_HEARD_MS  1000  /* passive unit: solid colour of the probe it heard */
@@ -76,6 +81,7 @@ typedef enum {
 #define SIOT_LED_SURVEY_WEAK_DBM   (-85) /* yellow at or above, red below */
 
 #define SIOT_LED_TICK_MS            100  /* background traffic */
+#define SIOT_LED_SOUND_MS           200  /* the sounder rings: red 200 ms on / 200 ms off (2.5 Hz, under 3 Hz) */
 #define SIOT_LED_MSG_MS             500  /* EVENT / ACK / COMMAND / TIME_SYNC */
 #define SIOT_LED_IDENTIFY_DEFAULT_S 3
 #define SIOT_LED_PULSE_QUEUE        8

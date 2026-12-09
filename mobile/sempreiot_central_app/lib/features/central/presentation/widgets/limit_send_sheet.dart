@@ -13,16 +13,20 @@ import 'device_avatar.dart';
 /// The sheet that follows a "Salvar na Central" of sensor limits: every
 /// device the save reaches, drawn as on Rede (its model with its live LED),
 /// with one check when the Central holds the limits and is sending them to
-/// it and two when the device itself acknowledged (protocol §15.4). A
-/// battery device takes them when it wakes, every 60 s (§15.7), so the sheet
-/// waits for it; a device that does not acknowledge in its time
-/// ([limitUnitTimeoutMains] / [limitUnitTimeoutBattery]) is said so, with
-/// "Tentar de novo".
+/// it and two when the device itself acknowledged (protocol §15.4).
+///
+/// It does not wait in silence: a device that has not acknowledged is sent
+/// its limits again by the tablet itself, and its row says which attempt it
+/// is on and when the next one is — a mains device every 10 s, four times;
+/// a battery device once per wake (it only listens when it wakes, every
+/// 60 s, §15.7), three times. Only when every attempt went unanswered is the
+/// device shown as "tempo esgotado", with "Tentar de novo", which starts the
+/// attempts over.
 ///
 /// Every mark is something that came back — the Central's table, a unit's
-/// PENDING_LIMITS flag clearing — never a guess. Closing the sheet stops
-/// nothing: the Central keeps sending and the status line of the screen
-/// keeps saying where it stands.
+/// PENDING_LIMITS flag clearing — never a guess. Closing the sheet stops the
+/// tablet's attempts, not the Central: it keeps sending (once a minute) and
+/// the status line of the screen keeps saying where it stands.
 ///
 /// Returns true when it closed by itself because everything was confirmed.
 Future<bool> showLimitSendSheet(
@@ -30,13 +34,14 @@ Future<bool> showLimitSendSheet(
   required LimitTarget target,
   required String title,
   required Future<void> Function() onRetry,
+  required Future<bool> Function() onResend,
 }) async {
   final done = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (_) =>
-        LimitSendSheet(target: target, title: title, onRetry: onRetry),
+    builder: (_) => LimitSendSheet(
+        target: target, title: title, onRetry: onRetry, onResend: onResend),
   );
   return done ?? false;
 }
@@ -47,6 +52,7 @@ class LimitSendSheet extends ConsumerStatefulWidget {
     required this.target,
     required this.title,
     required this.onRetry,
+    required this.onResend,
   });
 
   final LimitTarget target;
@@ -54,34 +60,113 @@ class LimitSendSheet extends ConsumerStatefulWidget {
   /// What was saved: the zone's or the device's name.
   final String title;
 
-  /// Sends the same save again (the Central then sends every unit its
-  /// limits again at once).
+  /// The whole save again, when the Central itself did not confirm it.
   final Future<void> Function() onRetry;
+
+  /// One attempt more for the devices: the same save to the Central, which
+  /// then sends every device of it its limits at once. False = the Central
+  /// did not take it.
+  final Future<bool> Function() onResend;
 
   static const keyStatus = ValueKey('limit-send-status');
   static const keyRetry = ValueKey('limit-send-retry');
   static Key unitKey(String mac) => ValueKey('limit-send-unit-$mac');
+  static Key unitTextKey(String mac) => ValueKey('limit-send-unit-text-$mac');
 
   @override
   ConsumerState<LimitSendSheet> createState() => _LimitSendSheetState();
 }
 
 class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
-  /// The units' time, counted from the Central's table of this save (a
-  /// retry is a new save: counted again).
-  DateTime? _timedFrom;
-  Timer? _mainsTimer;
-  Timer? _batteryTimer;
-  bool _mainsOut = false;
-  bool _batteryOut = false;
-  bool _retrying = false;
+  /// The attempts run from the Central's table of the save (or from
+  /// "Tentar de novo"): one tick a second.
+  Timer? _ticker;
+  bool _started = false;
+  int _elapsed = 0;
+
+  /// Devices seen acknowledging this save. An attempt more makes the
+  /// Central send to all of them again; one that already answered holds
+  /// these same limits and keeps its two checks.
+  final _confirmed = <String>{};
+
+  /// The Central did not take an attempt (cable, link).
+  bool _resendFailed = false;
+  bool _busy = false;
   bool _closed = false;
 
   @override
   void dispose() {
-    _mainsTimer?.cancel();
-    _batteryTimer?.cancel();
+    _ticker?.cancel();
     super.dispose();
+  }
+
+  void _start() {
+    _started = true;
+    _elapsed = 0;
+    _resendFailed = false;
+    _ticker?.cancel();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+  }
+
+  List<TopologyNode> _units() => [
+        // Only units the Central lists carry a flag that means something.
+        for (final n in ref.read(limitUnitsProvider(widget.target)))
+          if (n.boardState != null) n
+      ];
+
+  bool get _resends =>
+      !(ref.read(limitSaveProvider)[widget.target]?.deleting ?? true);
+
+  LimitUnitProgress _progress(TopologyNode n) => limitUnitProgress(
+        started: _started,
+        confirmed: _confirmed.contains(n.mac),
+        battery: n.isLeaf,
+        elapsedS: _elapsed,
+        resends: _resends,
+      );
+
+  /// The Central's table holds the save: the attempts start, and the units
+  /// seen acknowledging it are kept. Read on every build and on every tick,
+  /// so a unit that just answered is never sent another attempt.
+  bool _absorb() {
+    final target = widget.target;
+    final save = ref.read(limitSaveProvider)[target];
+    final held = save != null &&
+        save.centralAt != null &&
+        ref.read(limitTableProvider).holds(target, save.values);
+    if (!held) return false;
+    if (!_started) _start();
+    for (final n in _units()) {
+      if (save.done.contains(n.mac) && !n.pendingLimits) _confirmed.add(n.mac);
+    }
+    return true;
+  }
+
+  void _tick() {
+    if (!mounted) return;
+    _elapsed++;
+    _absorb();
+    final waiting = [
+      for (final n in _units())
+        if (_progress(n).state == LimitUnitSend.sent) n
+    ];
+    if (waiting.isEmpty) {
+      // Confirmed or timed out, all of them: nothing left to count.
+      _ticker?.cancel();
+    } else if (_resends &&
+        waiting.any(
+            (n) => limitAttemptDue(battery: n.isLeaf, elapsedS: _elapsed))) {
+      _attempt();
+    }
+    setState(() {});
+  }
+
+  /// One attempt more for the devices still waiting.
+  Future<void> _attempt() async {
+    final ok = await widget.onResend();
+    if (!mounted || ok) return;
+    _ticker?.cancel();
+    setState(() => _resendFailed = true);
   }
 
   void _closeDone() {
@@ -90,92 +175,78 @@ class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
     Navigator.of(context).pop(true);
   }
 
-  Future<void> _retry() async {
-    if (_retrying) return;
-    setState(() => _retrying = true);
-    await widget.onRetry();
-    if (mounted) setState(() => _retrying = false);
-  }
-
-  void _time(DateTime? sentAt) {
-    if (sentAt == _timedFrom) return;
-    _timedFrom = sentAt;
-    _mainsTimer?.cancel();
-    _batteryTimer?.cancel();
-    _mainsOut = false;
-    _batteryOut = false;
-    if (sentAt == null) return;
-    _mainsTimer = Timer(limitUnitTimeoutMains, () {
-      if (mounted) setState(() => _mainsOut = true);
-    });
-    _batteryTimer = Timer(limitUnitTimeoutBattery, () {
-      if (mounted) setState(() => _batteryOut = true);
-    });
+  Future<void> _retry({required bool wholeSave}) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    if (wholeSave) {
+      // The Central never confirmed: the save itself again; the attempts
+      // start when its table comes back.
+      _ticker?.cancel();
+      _started = false;
+      _resendFailed = false;
+      await widget.onRetry();
+    } else {
+      _start();
+      await _attempt();
+    }
+    if (mounted) setState(() => _busy = false);
   }
 
   @override
   Widget build(BuildContext context) {
     final target = widget.target;
     final save = ref.watch(limitSaveProvider)[target];
-    final table = ref.watch(limitTableProvider);
+    ref.watch(limitTableProvider);
     final status = ref.watch(limitStatusProvider(target));
-    // Only units the Central lists carry a flag that means something.
     final units = [
       for (final n in ref.watch(limitUnitsProvider(target)))
         if (n.boardState != null) n
     ];
 
-    // Everything confirmed: the sheet's work is over.
-    ref.listen<LimitSaveStatus?>(limitStatusProvider(target), (_, next) {
-      if (next?.phase == LimitSavePhase.done) _closeDone();
-    });
+    final held = _absorb();
+    final rows = [for (final n in units) (n, _progress(n))];
 
-    final held = save != null &&
-        save.centralAt != null &&
-        table.holds(target, save.values);
-    _time(held ? save.centralAt : null);
-    final rows = [
-      for (final n in units)
-        (
-          n,
-          limitUnitSend(
-            sent: held,
-            confirmed: held && save.done.contains(n.mac) && !n.pendingLimits,
-            timedOut: n.isLeaf ? _batteryOut : _mainsOut,
-          ),
-        ),
-    ];
-
-    final centralFailed = status?.failed ?? false;
-    final unitsFailed = rows.any((r) => r.$2 == LimitUnitSend.failed);
-    final confirmed = rows.where((r) => r.$2 == LimitUnitSend.confirmed).length;
+    final centralFailed = (status?.failed ?? false) && !held;
+    final failed = rows.where((r) => r.$2.state == LimitUnitSend.failed).length;
+    final confirmed =
+        rows.where((r) => r.$2.state == LimitUnitSend.confirmed).length;
     final battery = rows.any((r) => r.$1.isLeaf);
 
+    // Everything confirmed: the sheet's work is over.
+    if (_started && confirmed == rows.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _closeDone());
+    }
+
     final String headline;
-    final Color headlineColor;
+    var bad = false;
     if (centralFailed) {
       headline = status!.text(deleting: save?.deleting ?? false);
-      headlineColor = AppColors.error;
-    } else if (!held) {
+      bad = true;
+    } else if (!_started) {
       headline = 'Enviando à Central…';
-      headlineColor = context.textSecondary;
-    } else if (unitsFailed) {
-      final n = rows.where((r) => r.$2 == LimitUnitSend.failed).length;
-      headline = n == 1
-          ? '1 dispositivo não confirmou. A Central continua tentando; '
-              'toque em Tentar de novo para enviar já.'
-          : '$n dispositivos não confirmaram. A Central continua tentando; '
-              'toque em Tentar de novo para enviar já.';
-      headlineColor = AppColors.error;
+    } else if (_resendFailed) {
+      headline = 'A Central não respondeu à nova tentativa. '
+          'Verifique o cabo USB e toque em Tentar de novo.';
+      bad = true;
+    } else if (failed > 0) {
+      final who = failed == 1
+          ? '1 dispositivo não confirmou'
+          : '$failed dispositivos não confirmaram';
+      headline = _resends
+          ? '$who depois de todas as tentativas. Toque em Tentar de novo.'
+          : '$who. A Central continua enviando, uma vez por minuto.';
+      bad = true;
     } else if (rows.isEmpty) {
       headline = 'Confirmado pela Central.';
-      headlineColor = context.textSecondary;
     } else {
       headline = 'Confirmado pela Central · $confirmed de ${rows.length} '
           '${rows.length == 1 ? 'dispositivo confirmou' : 'dispositivos confirmaram'}'
           '${battery ? '\nDispositivo Bateria recebe ao acordar, a cada 60 s.' : ''}';
-      headlineColor = context.textSecondary;
     }
+    final headlineColor = bad ? AppColors.error : context.textSecondary;
+    // A delete cannot be sent again: no button for its devices.
+    final offerRetry =
+        centralFailed || _resendFailed || (failed > 0 && _resends);
 
     // A sheet in landscape has little height: capped, and it scrolls.
     final maxHeight = MediaQuery.sizeOf(context).height * 0.88;
@@ -232,7 +303,7 @@ class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
               padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
               child: Row(
                 children: [
-                  if (!held && !centralFailed) ...[
+                  if (!_started && !centralFailed) ...[
                     const SizedBox(
                       width: 14,
                       height: 14,
@@ -258,18 +329,21 @@ class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
                 itemBuilder: (context, i) => _UnitSendRow(
                   key: LimitSendSheet.unitKey(rows[i].$1.mac),
                   node: rows[i].$1,
-                  state: rows[i].$2,
+                  progress: rows[i].$2,
+                  resends: _resends,
+                  paused: _resendFailed,
                 ),
               ),
             ),
-            if (centralFailed || unitsFailed)
+            if (offerRetry)
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
                 child: Align(
                   alignment: Alignment.centerRight,
                   child: FilledButton.icon(
                     key: LimitSendSheet.keyRetry,
-                    onPressed: _retrying ? null : _retry,
+                    onPressed:
+                        _busy ? null : () => _retry(wholeSave: centralFailed),
                     icon: const Icon(Icons.refresh_rounded, size: 18),
                     label: const Text('Tentar de novo'),
                   ),
@@ -292,23 +366,52 @@ IconData limitUnitSendIcon(LimitUnitSend s) => switch (s) {
       LimitUnitSend.failed => Icons.error_rounded,
     };
 
+/// What a unit's row says: which attempt it is on and what it waits for.
+String limitUnitSendText(LimitUnitProgress p,
+    {required bool battery, bool resends = true, bool paused = false}) {
+  switch (p.state) {
+    case LimitUnitSend.waiting:
+      return 'aguardando a Central';
+    case LimitUnitSend.confirmed:
+      return 'confirmado pelo dispositivo';
+    case LimitUnitSend.failed:
+      return 'tempo esgotado · não confirmou';
+    case LimitUnitSend.sent:
+      if (!resends) {
+        return battery
+            ? 'enviado · Dispositivo Bateria, confirma ao acordar (até 60 s)'
+            : 'enviado · aguardando a confirmação';
+      }
+      final attempt = 'tentativa ${p.attempt} de ${p.attempts}';
+      if (paused) return 'enviado · $attempt';
+      if (battery) {
+        return '$attempt · aguardando acordar · ${p.secondsLeft} s';
+      }
+      return p.lastAttempt
+          ? '$attempt · aguardando a confirmação · ${p.secondsLeft} s'
+          : '$attempt · sem confirmação, nova tentativa em ${p.secondsLeft} s';
+  }
+}
+
 class _UnitSendRow extends StatelessWidget {
-  const _UnitSendRow({super.key, required this.node, required this.state});
+  const _UnitSendRow({
+    super.key,
+    required this.node,
+    required this.progress,
+    required this.resends,
+    required this.paused,
+  });
 
   final TopologyNode node;
-  final LimitUnitSend state;
+  final LimitUnitProgress progress;
+  final bool resends;
+  final bool paused;
 
   @override
   Widget build(BuildContext context) {
-    final battery = node.isLeaf;
-    final text = switch (state) {
-      LimitUnitSend.waiting => 'aguardando a Central',
-      LimitUnitSend.sent => battery
-          ? 'enviado · Dispositivo Bateria, confirma ao acordar (até 60 s)'
-          : 'enviado · aguardando a confirmação',
-      LimitUnitSend.confirmed => 'confirmado pelo dispositivo',
-      LimitUnitSend.failed => 'não confirmou',
-    };
+    final state = progress.state;
+    final text = limitUnitSendText(progress,
+        battery: node.isLeaf, resends: resends, paused: paused);
     // Cyan is the one "confirmed" colour, as on the device's LED.
     final color = switch (state) {
       LimitUnitSend.waiting || LimitUnitSend.sent => context.textSecondary,
@@ -336,6 +439,7 @@ class _UnitSendRow extends StatelessWidget {
                   ),
                   Text(
                     text,
+                    key: LimitSendSheet.unitTextKey(node.mac),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

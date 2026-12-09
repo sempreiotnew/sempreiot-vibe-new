@@ -390,27 +390,87 @@ enum LimitUnitSend {
   /// The unit acknowledged them (two checks).
   confirmed,
 
-  /// It did not acknowledge within its time: offered again.
+  /// Every attempt went unanswered: timed out, offered again.
   failed,
 }
 
-/// How long a unit has to acknowledge before the sheet says it did not.
-/// A mains unit answers in seconds; a lost frame is sent again by the
-/// Central once a minute (§15.4), so one such round fits. A battery unit
-/// takes its limits when it wakes, every 60 s (§15.7): two wakes fit.
+/// The attempts of a save, per kind of unit (2026-12-08). The tablet sends
+/// the save again by itself — which makes the Central send every unit of it
+/// its limits at once — and says which attempt it is on; only when all of
+/// them went unanswered is the unit shown as timed out, with "Tentar de
+/// novo".
+///
+/// A mains unit answers in seconds: an attempt every 10 s. A battery unit
+/// only listens when it wakes, every 60 s (§15.7): one attempt per wake.
+const limitMainsAttempts = 4;
+const limitMainsAttemptEvery = Duration(seconds: 10);
+const limitBatteryAttempts = 3;
+const limitBatteryAttemptEvery = Duration(seconds: 65);
+
+/// A save that cannot be sent again (a DEL_LIMIT: the entry is gone, a
+/// second one is refused): one attempt, and the Central's own resending
+/// (once a minute, §15.4) is what the unit is waited for.
 const limitUnitTimeoutMains = Duration(seconds: 90);
 const limitUnitTimeoutBattery = Duration(seconds: 150);
 
-/// [sent]: the Central's table holding the save arrived. [confirmed]: the
-/// unit was seen acknowledging it. [timedOut]: its time ran out since then.
-LimitUnitSend limitUnitSend({
-  required bool sent,
+/// One unit of a save, as its row says it.
+class LimitUnitProgress {
+  const LimitUnitProgress(this.state,
+      {this.attempt = 1, this.attempts = 1, this.secondsLeft = 0});
+
+  final LimitUnitSend state;
+
+  /// Which attempt is waiting for its answer (1-based), of [attempts].
+  final int attempt;
+  final int attempts;
+
+  /// Until the next attempt — or, on the last one, until it is given up.
+  final int secondsLeft;
+
+  bool get lastAttempt => attempt >= attempts;
+}
+
+/// [started]: the Central's table holding the save arrived. [confirmed]:
+/// the unit was seen acknowledging it. [elapsedS]: seconds since the first
+/// attempt (or since "Tentar de novo"). [resends]: the save can be sent
+/// again (false = a delete: one attempt, the long wait).
+LimitUnitProgress limitUnitProgress({
+  required bool started,
   required bool confirmed,
-  required bool timedOut,
+  required bool battery,
+  required int elapsedS,
+  bool resends = true,
 }) {
-  if (!sent) return LimitUnitSend.waiting;
-  if (confirmed) return LimitUnitSend.confirmed;
-  return timedOut ? LimitUnitSend.failed : LimitUnitSend.sent;
+  if (confirmed) return const LimitUnitProgress(LimitUnitSend.confirmed);
+  if (!started) return const LimitUnitProgress(LimitUnitSend.waiting);
+  final attempts = !resends
+      ? 1
+      : battery
+          ? limitBatteryAttempts
+          : limitMainsAttempts;
+  final every = (!resends
+          ? (battery ? limitUnitTimeoutBattery : limitUnitTimeoutMains)
+          : (battery ? limitBatteryAttemptEvery : limitMainsAttemptEvery))
+      .inSeconds;
+  if (elapsedS >= attempts * every) {
+    return LimitUnitProgress(LimitUnitSend.failed,
+        attempt: attempts, attempts: attempts);
+  }
+  return LimitUnitProgress(
+    LimitUnitSend.sent,
+    attempt: elapsedS ~/ every + 1,
+    attempts: attempts,
+    secondsLeft: every - elapsedS % every,
+  );
+}
+
+/// True when a new attempt is due at [elapsedS] for a unit of this kind
+/// that has not confirmed.
+bool limitAttemptDue({required bool battery, required int elapsedS}) {
+  final attempts = battery ? limitBatteryAttempts : limitMainsAttempts;
+  final every =
+      (battery ? limitBatteryAttemptEvery : limitMainsAttemptEvery).inSeconds;
+  return elapsedS > 0 && elapsedS % every == 0 && elapsedS < attempts * every;
 }
 
 /// One unit an entry reaches, as the screen knows it.

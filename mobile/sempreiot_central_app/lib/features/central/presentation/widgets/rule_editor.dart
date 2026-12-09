@@ -58,6 +58,12 @@ class RuleEditor extends StatefulWidget {
   static const keyWhereUnit = ValueKey('rule-where-unit');
   static const keyDurationWhile = ValueKey('rule-duration-while');
   static const keyDurationTimed = ValueKey('rule-duration-timed');
+
+  /// The red alert of a fire rule whose sirens stop by themselves, its
+  /// "I understand" tick (first confirmation) — the second one is
+  /// [keySave] itself, tapped twice.
+  static const keyFireAlert = ValueKey('rule-fire-stops-alert');
+  static const keyFireAck = ValueKey('rule-fire-stops-ack');
   static ValueKey<String> effectKey(SafrSelector s) =>
       ValueKey('rule-effect-$s');
   static ValueKey<String> actionKey(int id) => ValueKey('rule-action-$id');
@@ -73,6 +79,12 @@ class _RuleEditorState extends State<RuleEditor> {
   /// "Apagar regra" was tapped once: the next tap deletes.
   bool _confirmDelete = false;
 
+  /// A fire rule whose sirens stop by themselves: the alert's tick (first
+  /// confirmation) and "Salvar" tapped once (the next tap saves). Both go
+  /// back to nothing whenever the rule changes.
+  bool _fireAck = false;
+  bool _fireArmed = false;
+
   @override
   void didUpdateWidget(RuleEditor old) {
     super.didUpdateWidget(old);
@@ -80,6 +92,21 @@ class _RuleEditorState extends State<RuleEditor> {
       _adding = false;
       _confirmDelete = false;
     }
+    if (old.row.id != widget.row.id || old.row.rule != widget.row.rule) {
+      _fireAck = false;
+      _fireArmed = false;
+    }
+  }
+
+  /// "Salvar na Central": at once — or, for a fire rule whose sirens stop
+  /// by themselves, only on the second tap after the alert was ticked.
+  void _onSave(bool risky) {
+    if (risky && !_fireArmed) {
+      setState(() => _fireArmed = true);
+      return;
+    }
+    setState(() => _fireArmed = false);
+    widget.onSave();
   }
 
   SafrRule get _rule => widget.row.rule;
@@ -119,6 +146,7 @@ class _RuleEditorState extends State<RuleEditor> {
   Widget build(BuildContext context) {
     final row = widget.row;
     final rule = _rule;
+    final fireRisk = ruleFireStopsAlone(rule, row.action) != null;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -161,6 +189,19 @@ class _RuleEditorState extends State<RuleEditor> {
           ..._action(rule),
           const SizedBox(height: 16),
           ..._duration(rule, row.action),
+          if (ruleFireStopsAlone(rule, row.action) case final after?) ...[
+            const SizedBox(height: 12),
+            _FireStopsAlert(
+              after: after,
+              acked: _fireAck,
+              onAck: _can
+                  ? (v) => setState(() {
+                        _fireAck = v;
+                        if (!v) _fireArmed = false;
+                      })
+                  : null,
+            ),
+          ],
           const SizedBox(height: 18),
           if (row.dryRun != null) ...[
             DryRunLine(row.dryRun!),
@@ -183,15 +224,23 @@ class _RuleEditorState extends State<RuleEditor> {
               FilledButton(
                 key: RuleEditor.keySave,
                 onPressed:
-                    _can && row.dirty && rule.isValid ? widget.onSave : null,
+                    _can && row.dirty && rule.isValid && (!fireRisk || _fireAck)
+                        ? () => _onSave(fireRisk)
+                        : null,
                 style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.secondary,
-                  foregroundColor: AppColors.backgroundDark,
+                  backgroundColor: fireRisk && _fireArmed
+                      ? AppColors.error
+                      : AppColors.secondary,
+                  foregroundColor: fireRisk && _fireArmed
+                      ? Colors.white
+                      : AppColors.backgroundDark,
                   minimumSize: const Size(0, 48),
                   textStyle: const TextStyle(
                       fontSize: 15, fontWeight: FontWeight.w700),
                 ),
-                child: const Text('Salvar na Central'),
+                child: Text(fireRisk && _fireArmed
+                    ? 'Confirmar: salvar mesmo assim'
+                    : 'Salvar na Central'),
               ),
               OutlinedButton(
                 key: RuleEditor.keyTest,
@@ -638,8 +687,9 @@ class _RuleEditorState extends State<RuleEditor> {
     final String note;
     var noteColor = context.textSecondary;
     if (fire) {
-      note = 'Alarme de incêndio: "Enquanto durar" não existe aqui. O alarme '
-          'só termina no rearme e nada interrompe a evacuação sozinho.';
+      note = 'Alarme de incêndio: "Enquanto durar" não existe aqui — o '
+          'alarme do detector só termina no rearme. O recomendado é "Até o '
+          'rearme": as sirenes tocam até alguém rearmar ou silenciar.';
     } else if (rule.duration == SafrRuleDuration.whileCause) {
       note = 'A saída fica acionada só enquanto a causa durar e desliga '
           'sozinha quando voltar ao normal. Se a Central sair do ar, desliga '
@@ -693,6 +743,91 @@ class _RuleEditorState extends State<RuleEditor> {
       Text(note,
           style: TextStyle(color: noteColor, fontSize: 12, height: 1.45)),
     ];
+  }
+}
+
+/// The red alert of a fire rule whose sirens stop by themselves while the
+/// fire alarm is still held, with its tick — the first of the two
+/// confirmations "Salvar" asks for.
+class _FireStopsAlert extends StatelessWidget {
+  const _FireStopsAlert(
+      {required this.after, required this.acked, required this.onAck});
+
+  final String after;
+  final bool acked;
+  final ValueChanged<bool>? onAck;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: RuleEditor.keyFireAlert,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+      decoration: BoxDecoration(
+        color: AppColors.error.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.error, width: 2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.warning_rounded, color: AppColors.error, size: 22),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'ATENÇÃO — ALARME DE INCÊNDIO',
+                  style: TextStyle(
+                    color: AppColors.error,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.3,
+                    height: 1.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Com esta regra as sirenes param sozinhas depois de $after, '
+            'mesmo com o incêndio ainda ativo e sem ninguém ter rearmado. '
+            'O recomendado para incêndio é "Até o rearme".',
+            style: TextStyle(
+                color: context.textPrimary, fontSize: 13, height: 1.45),
+          ),
+          InkWell(
+            key: RuleEditor.keyFireAck,
+            onTap: onAck == null ? null : () => onAck!(!acked),
+            borderRadius: BorderRadius.circular(8),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Row(
+                children: [
+                  Checkbox(
+                    value: acked,
+                    activeColor: AppColors.error,
+                    onChanged: onAck == null ? null : (v) => onAck!(v ?? false),
+                  ),
+                  Expanded(
+                    child: Text(
+                      'Entendo: as sirenes vão parar sozinhas com o '
+                      'incêndio ainda ativo.',
+                      style: TextStyle(
+                        color: context.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

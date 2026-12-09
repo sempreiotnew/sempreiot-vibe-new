@@ -3,9 +3,15 @@
  * pin and ends a timed sound, and every change of what it plays goes into the
  * unit's HEARTBEAT (OUT_STATE bits 4–6, one extra beat at once) and the log.
  * A siren told to sound (evacuate or alert, for any time — never the test
- * chirp) is a unit in ALARM (v3.19 §14.13): it raises ALARM SOUNDER_ON, which
- * latches like any alarm (red blink, re-announced, kept until its RESET).
- * The status LED is never touched: the LED language is siot_ui_led's alone. */
+ * chirp) is a unit in ALARM (v3.19 §14.13): it raises ALARM SOUNDER_ON.
+ * v3.21: how that alarm ends follows the sound. "Until the rearme" (SOUND
+ * with no time) latches like any alarm, kept until its RESET. A sound with a
+ * time ("por um tempo", or the lease of "enquanto durar") is an alarm for as
+ * long as it rings: when it goes silent — its time ran out, SOUND off,
+ * SILENCE — the unit ends that alarm itself (EVENT OK SOUNDER_ON).
+ * The status LED is never touched: the LED language is siot_ui_led's alone —
+ * it is told what the sounder plays (SIOT_EVT_SOUNDER) and blinks red fast
+ * while it rings. */
 #include "siot_siren.h"
 
 #include "esp_log.h"
@@ -14,6 +20,7 @@
 #include "freertos/semphr.h"
 
 #include "siot_board_def.h"
+#include "siot_evbus.h"
 #include "siot_hal_gpio.h"
 #include "siot_netcore.h"
 #include "siot_safr.h"
@@ -36,6 +43,7 @@ static esp_timer_handle_t s_timer;
 static int                s_pin = SIOT_PIN_NONE;
 static uint8_t            s_last_status = SAFR_ACK_OK; /* the answer to the last SOUND, for its repeats */
 static uint8_t            s_last_detail = SAFR_ACK_D_NONE;
+static bool               s_held;       /* a sound "until the rearme" was taken since the last RESET: the alarm stays */
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -63,6 +71,13 @@ static void changed(const char *why)
 {
     ESP_LOGW(TAG, "sounder: %s (%s)%s", mode_name(s_siren.mode), why, s_pin == SIOT_PIN_NONE ? " — no sounder pin on this model: state only" : "");
     siot_netcore_set_out_state(SAFR_OUT_SOUND_MASK, (uint8_t)(s_siren.mode << SAFR_OUT_SOUND_SHIFT));
+    const siot_evt_sounder_t ev = {.mode = s_siren.mode};
+    siot_evbus_post(SIOT_EVT_SOUNDER, &ev, sizeof(ev));
+    /* v3.21: an alarm sound that was not "until the rearme" is over — so is
+     * the alarm it raised. (Nothing happens when the unit's alarm is another
+     * one, or none.) */
+    const bool ringing = s_siren.mode == SIOT_SIREN_EVACUATE || s_siren.mode == SIOT_SIREN_ALERT;
+    siot_netcore_end_alarm(SAFR_EC_SOUNDER_ON, !ringing && !s_held);
 }
 
 /* esp_timer task, every 50 ms while it plays. */
@@ -81,6 +96,7 @@ static uint8_t on_command(uint8_t cmd, const uint8_t *args, size_t alen, bool du
     (void)ctx;
     if (cmd != SAFR_CMD_SOUND) { /* SILENCE / RESET */
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (cmd == SAFR_CMD_RESET) s_held = false; /* the rearme: netcore dropped the latch already */
         if (siot_siren_stop(&s_siren)) changed(cmd == SAFR_CMD_RESET ? "RESET" : "SILENCE");
         drive();
         xSemaphoreGive(s_lock);
@@ -101,9 +117,16 @@ static uint8_t on_command(uint8_t cmd, const uint8_t *args, size_t alen, bool du
     } else {
         bool alarm = false;
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        const bool alarm_sound = mode == SIOT_SIREN_EVACUATE || mode == SIOT_SIREN_ALERT;
+        /* "Until the rearme", and it is what the sounder will play (an
+         * evacuation until the rearme takes nothing less: then it is held
+         * already). Noted before the state changes: changed() reads it. */
+        const bool takes = !(s_siren.mode == SIOT_SIREN_EVACUATE && !s_siren.timed && mode != SIOT_SIREN_EVACUATE);
+        if (alarm_sound && seconds == 0 && takes) s_held = true;
+        const bool held = s_held;
         const siot_siren_res_t res = siot_siren_sound(&s_siren, mode, seconds, now_ms());
         if (res == SIOT_SIREN_CHANGED) {
-            alarm = mode == SIOT_SIREN_EVACUATE || mode == SIOT_SIREN_ALERT;
+            alarm = alarm_sound;
             changed(seconds ? "SOUND, timed" : "SOUND");
         } else if (s_siren.mode != mode) {
             ESP_LOGW(TAG, "SOUND {%u, %u s} ignored: evacuating until the rearme", mode, seconds);
@@ -113,8 +136,17 @@ static uint8_t on_command(uint8_t cmd, const uint8_t *args, size_t alen, bool du
         drive();
         xSemaphoreGive(s_lock);
         /* A unit already in alarm (its own detector, or an earlier sound not yet
-         * rearmed) keeps the alarm it has: one latch, one cause. */
-        if (alarm && !siot_netcore_alarm_active()) siot_netcore_raise_event(SAFR_EVT_ALARM, SAFR_EC_SOUNDER_ON, 0);
+         * rearmed) keeps the alarm it has: one latch, one cause. v3.21: the
+         * ALARM says how it ends (FAULT_CODE) — and a sound "until the rearme"
+         * that follows a timed one says it again, now held. */
+        const uint8_t how = held ? SAFR_SOUNDER_UNTIL_RESET : SAFR_SOUNDER_WITH_SOUND;
+        uint8_t was = 0;
+        if (alarm && !siot_netcore_alarm_active()) {
+            siot_netcore_raise_event(SAFR_EVT_ALARM, SAFR_EC_SOUNDER_ON, how);
+        } else if (alarm_sound && held && siot_netcore_alarm_is(SAFR_EC_SOUNDER_ON, &was) &&
+                   was == SAFR_SOUNDER_WITH_SOUND) {
+            siot_netcore_raise_event(SAFR_EVT_ALARM, SAFR_EC_SOUNDER_ON, SAFR_SOUNDER_UNTIL_RESET);
+        }
     }
     s_last_status = status;
     s_last_detail = d;

@@ -351,6 +351,10 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
       onRetry: () async {
         await send();
       },
+      onResend: () async {
+        final r = await ref.read(limitSaveProvider.notifier).resend(target);
+        return r?.ok ?? true;
+      },
     );
     if (allConfirmed) {
       final n = ref

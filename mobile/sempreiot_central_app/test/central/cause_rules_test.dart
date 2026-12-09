@@ -204,6 +204,57 @@ void main() {
       expect((await row()).sounderMode, isNull);
     });
 
+    test(
+        'a siren\'s own alarm ends with its sound (v3.21) — by its "ended" '
+        'or by its heartbeat; any other alarm only by the RESET', () async {
+      Future<void> hb(int out) => feed(unitEnc.encode(
+            msgType: SafrMsgType.heartbeat,
+            payload: Uint8List.fromList([...heartbeat(24), out]),
+          ));
+      Future<void> ev(int type, int code, int devSeq) => feed(unitEnc.encode(
+            msgType: SafrMsgType.event,
+            payload: event(type: type, code: code, temp: 250, devSeq: devSeq),
+            ackRequired: true,
+          ));
+      Future<MeshDevice> row() => db.select(db.meshDevices).getSingle();
+
+      // Told to sound for a time: in alarm while it rings.
+      await ev(0x03, 0x13, 1);
+      await hb(0xA0); // alert playing, in its sounder's alarm
+      expect((await row()).alarmLatched, 1);
+      expect((await row()).alarmCode, 0x13);
+      // The sound is over: EVENT OK SOUNDER_ON lets the alarm go.
+      await ev(0x01, 0x13, 2);
+      expect((await row()).alarmLatched, 0);
+      expect((await row()).alarmCode, isNull);
+      expect((await row()).alarmLatchedAt, isNull);
+
+      // Again, and this time the "ended" is lost: the heartbeat says it.
+      await ev(0x03, 0x13, 3);
+      await hb(0xA0);
+      expect((await row()).alarmLatched, 1);
+      await hb(0x00); // silent, no longer in that alarm
+      expect((await row()).alarmLatched, 0);
+
+      // "Até o rearme", silenced: silent and still in its alarm — kept.
+      await ev(0x03, 0x13, 4);
+      await hb(0x80);
+      expect((await row()).alarmLatched, 1);
+      // A heartbeat without the byte (older firmware) says nothing.
+      await feed(unitEnc.encode(
+          msgType: SafrMsgType.heartbeat, payload: heartbeat(24)));
+      expect((await row()).alarmLatched, 1);
+      await db.clearAlarmLatch();
+
+      // A fire alarm is never let go by either: only the RESET.
+      await ev(0x03, 0x02, 5);
+      await hb(0x00);
+      expect((await row()).alarmLatched, 1);
+      await ev(0x01, 0x13, 6);
+      expect((await row()).alarmLatched, 1);
+      expect((await row()).alarmCode, 0x02);
+    });
+
     test('a RULE_EVENT becomes a line of the event history', () async {
       await feed(rulePage(1, 2, 7, const [fire, limit], total: 3));
       await feed(rulePage(2, 2, 7, const [late], total: 3));

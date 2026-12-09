@@ -61,6 +61,7 @@ typedef enum {
     SIOT_EVT_SURVEY_HEARD,      /* siot_evt_rssi_t         passive unit: a probe arrived at this RSSI */
     SIOT_EVT_SURVEY_ANSWER,     /* siot_evt_rssi_t         emitter: one unit answered, link RSSI */
     SIOT_EVT_SURVEY_START,      /* -                       emitter: window open, TEST locked, LED dark */
+    SIOT_EVT_SOUNDER,           /* siot_evt_sounder_t      siot_siren: what the sounder plays changed */
     SIOT_EVT_MAX
 } siot_evt_id_t;
 
@@ -76,6 +77,7 @@ typedef struct { uint16_t msg_id; uint8_t status; } siot_evt_ack_t;    /* status
 typedef struct { uint32_t epoch; int8_t tz_offset_qh; } siot_evt_time_t;
 typedef struct { uint8_t count; int8_t best_rssi; } siot_evt_survey_t; /* count 0 = nobody answered */
 typedef struct { int8_t rssi; } siot_evt_rssi_t;                       /* dBm */
+typedef struct { uint8_t mode; } siot_evt_sounder_t;                   /* the SOUND MODE playing now, 0 = silent */
 
 typedef void (*siot_evbus_handler_t)(siot_evt_id_t id, const void *data, void *ctx);
 

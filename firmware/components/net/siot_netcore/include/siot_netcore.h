@@ -107,6 +107,19 @@ void siot_netcore_set_out_state(uint8_t mask, uint8_t bits);
 /* This unit is in alarm (latched until RESET). */
 bool     siot_netcore_alarm_active(void);
 
+/* True when this unit is in the alarm of `evt_code`; `fault_code` (may be
+ * NULL) gets that ALARM's FAULT_CODE. */
+bool     siot_netcore_alarm_is(uint8_t evt_code, uint8_t *fault_code);
+
+/* v3.21 §14.13: the alarm of `evt_code` ends by itself (a siren whose sound
+ * was not "until the rearme" went silent). Nothing happens when this unit is
+ * not in that alarm — an alarm of another cause is never touched. The netcore
+ * task does it: the latch is dropped, EVENT OK `evt_code` goes to the central
+ * (ACK asked), the LED follows. Safe from any task, the esp_timer one too.
+ * `end` false takes back a request the netcore task has not served yet (the
+ * sounder rings again before it was). */
+void     siot_netcore_end_alarm(uint8_t evt_code, bool end);
+
 bool     siot_netcore_board_reachable(void);
 uint32_t siot_netcore_epoch(void);
 

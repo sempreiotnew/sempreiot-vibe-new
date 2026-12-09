@@ -108,6 +108,13 @@ here. Do **not** keep divergent layout comments in code — cite this file inste
   `NAME_ANNOUNCE` states `CAPS`, `SET_LIMITS` reaches them through the parent's mailbox, one reading
   per 60 s wake and two wakes to decide. `VER` unchanged; a unit on an older image keeps the 3.17
   behaviour.
+  Revision **3.21** (2026-12-08) changes how **a siren's own alarm ends** (§14.13): `SOUNDER_ON` is
+  held until the `RESET` only when the sound is "until the rearme"; a sound for a time, or for as long
+  as its cause lasts, is an alarm for as long as it rings and **ends by itself** — the siren sends
+  EVENT OK `SOUNDER_ON` and `OUT_STATE` bit 7 (§7.3) says "in my sounder's alarm". The ALARM's
+  `FAULT_CODE` says which of the two it is. Also in 3.21: a unit whose sounder is ringing **blinks
+  red fast** (200 ms on / 200 ms off). Every mains unit and the tablet take it together; the board
+  changes nothing. `VER` unchanged.
 - Status: implemented (uplink + downlink + journal backfill); v3.2 additions: implemented, bench pending;
   v3.3: implemented; **v3.4: specified, firmware Phase 2 (`docs/phases-development/phase2-leaf-brief.md`)**
 - Supersedes: SAFR v2 (`VER = 0x02` — decode-only for stored packets) and
@@ -487,7 +494,7 @@ The core message: something changed at a device.
 | 0x10 | **TEMP_LOW** *(v3.17)* | ALERT | below the user's minimum — "Temperatura baixa". As above |
 | 0x11 | **HUMIDITY_HIGH** *(v3.17)* | ALERT | above the user's maximum — "Umidade alta". As above |
 | 0x12 | **HUMIDITY_LOW** *(v3.17)* | ALERT | below the user's minimum — "Umidade baixa". As above |
-| 0x13 | **SOUNDER_ON** *(v3.19)* | ALARM | this unit is a siren and was told to sound (`SOUND` `MODE` 1 or 2, any duration — never the test chirp, §14.13) — "Sirene acionada". An alarm like every other: latched (§7.1.4), re-announced (§7.2), red blink, cleared only by `RESET` — also after the sound ended by itself. **Never a FIRE cause** for the board's rules (§14.6) |
+| 0x13 | **SOUNDER_ON** *(v3.19)* | ALARM | this unit is a siren and was told to sound (`SOUND` `MODE` 1 or 2, any duration — never the test chirp, §14.13) — "Sirene acionada". An alarm like every other while it lasts: re-announced (§7.2), red blink. *(v3.21)* How it ends is in its `FAULT_CODE`: `0` = the sound is "until the rearme" — latched (§7.1.4), cleared only by `RESET`, also after a `SILENCE`; `1` = the sound has a time or a lease — the alarm ends by itself when the sound does, and the siren says so with EVENT **OK** of this same code ("Sirene desligada"), ACK asked. It is the one alarm a unit may end by itself, and only this code. **Never a FIRE cause** for the board's rules (§14.6) |
 
 #### 7.1.3 PWR_FLAGS (maps 1:1 to the device GPIOs)
 
@@ -595,7 +602,7 @@ HEARTBEAT is never relayed downward: uplink frames go root → central only.
 | 21 | 1 | DL_MAP *(v3.7, powered nodes only)* — the last 8 board-heartbeat **slots**, bit 0 the most recent, 1 = heard, 0 = lost; meaningless (0) while DL_HEARD is `0xFF` | **which** beats were lost: the central draws each lost one as a gap at its time |
 | 22 | 1 | BOARD_RSSI *(v3.11, powered nodes only)* — int8 dBm: how this unit hears the **board's access point**; `0x7F` = not heard in the last 200 s | what the unit's link would be **if it were the root**: the central compares it with the root's and tells the operator when another unit would be clearly better (§7.6 `ROOT_TAKE`) |
 | 23 | 1 | HUMIDITY *(v3.16, every unit that has the sensor)* — relative humidity, whole %, `0xFF` = n/a | the reading between events: the central's device screen and its temperature / humidity chart are drawn from the heartbeats |
-| 24 | 1 | OUT_STATE *(v3.18, mains units)* — bits 0–3: the unit's **active limit warnings** (bit 0 `TEMP_HIGH`, 1 `TEMP_LOW`, 2 `HUMIDITY_HIGH`, 3 `HUMIDITY_LOW`, §15.5); bits 4–6: what its **sounder is doing now** — the `SOUND` `MODE` (§7.6: `0` silent, `1` evacuate, `2` alert, `3` chirp); bit 7 `0` | a state the board and the central can read again: a lost "ended" event cannot hold an output on (§14.10 item 7), and "tocando" on the tablet is the unit's own word |
+| 24 | 1 | OUT_STATE *(v3.18, mains units)* — bits 0–3: the unit's **active limit warnings** (bit 0 `TEMP_HIGH`, 1 `TEMP_LOW`, 2 `HUMIDITY_HIGH`, 3 `HUMIDITY_LOW`, §15.5); bits 4–6: what its **sounder is doing now** — the `SOUND` `MODE` (§7.6: `0` silent, `1` evacuate, `2` alert, `3` chirp); bit 7 *(v3.21)*: `1` = the unit is in the alarm its sounder raised (`SOUNDER_ON`), `0` = it is not (an image older than 3.21 always sends `0`) | a state the board and the central can read again: a lost "ended" event cannot hold an output on (§14.10 item 7), and "tocando" on the tablet is the unit's own word |
 
 **OUT_STATE (v3.18, 2026-12-01).** A unit sends one extra HEARTBEAT at once whenever bits 4–6 change
 (its sounder started, changed or stopped), so the tablet shows it within a second; a lost one is
@@ -2571,10 +2578,38 @@ every ACK) and its `OUT_STATE`.
   EVENT ALARM `SOUNDER_ON` (`0x13`) when it is not already in alarm (a unit in alarm keeps the alarm it
   has: one latch, one cause; a later alarm of its own detector replaces the cause as any new alarm
   does). From there it is §7.1.4 unchanged: red blink, re-announced every 60 s, kept across a restart,
-  listed on the tablet as "em alarme — Sirene acionada" with its own **Rearmar**. `SILENCE`, `SOUND 0`
-  and the end of a timed sound stop the sound and **leave the alarm**; only `RESET` to the siren (its
-  own Rearmar, or Rearmar tudo, which sends one `RESET` to each unit in alarm) clears it. The `RESET`
+  listed on the tablet as "em alarme — Sirene acionada" with its own **Rearmar**. The `RESET`
   of the detector that caused the sound does not reach the sirens: each is rearmed as a unit in alarm.
+- **How that alarm ends follows the sound** *(v3.21, 2026-12-08 — until then every `SOUNDER_ON` was
+  held until the `RESET`, whatever the rule's duration)*. The three durations of a rule (§14.3) are
+  two cases on the unit:
+  - **"Até o rearme"** — a `SOUND` with `T = 0`. The ALARM carries `FAULT_CODE 0`; it is latched:
+    `SILENCE` and `SOUND 0` stop the sound and **leave the alarm**, only `RESET` to the siren (its own
+    Rearmar, or Rearmar tudo) clears it. Once such a sound was taken, the unit is held until its
+    `RESET` whatever comes after (a later timed sound that runs out leaves it in alarm, silent).
+  - **"Por um tempo"** and **"Enquanto durar"** — a `SOUND` with `T ≠ 0` (the rule's seconds, the
+    action's, or the board's 120 s lease). The ALARM carries `FAULT_CODE 1`; the unit is in alarm
+    **for as long as it rings**. When the sound stops — its time ran out, the lease was not renewed
+    because the cause ended, `SOUND 0`, `SILENCE`, another mode (the chirp) replaced it — the unit
+    **ends that alarm itself**: the latch and its re-announcement go, it sends EVENT **OK**
+    `SOUNDER_ON` (ACK asked, retried like a trouble) and its LED leaves the red. `RESET` ends it too,
+    at once, as for any alarm.
+  - A timed alarm that is followed by an "até o rearme" sound is said again (a new ALARM
+    `SOUNDER_ON`, `FAULT_CODE 0`): held from then on.
+  - **Only its own alarm.** A unit that is in alarm for another reason (its detector — every bench
+    devkit is both) never raised `SOUNDER_ON`, and the end of a sound never touches that alarm.
+  - **A lost "ended" cannot keep it in alarm.** `OUT_STATE` bit 7 (§7.3) is `1` while the unit is in
+    its sounder's alarm. A receiver that holds a `SOUNDER_ON` alarm for the unit and reads bit 7 `0`
+    in its HEARTBEAT lets the alarm go — the heartbeat is sent at once when the sound stops.
+  - **A restart** starts silent: an alarm of `FAULT_CODE 1` is over (the unit drops it and says OK
+    `SOUNDER_ON` once it has a path); one of `FAULT_CODE 0` is kept, as every alarm.
+  - **Mixed images:** a 3.19/3.20 unit always sends `FAULT_CODE 0` and bit 7 `0`: a 3.21 tablet then
+    lets its `SOUNDER_ON` go at the first heartbeat after the sound, while the unit itself still
+    blinks red until its `RESET`. Sirens and tablet are updated together.
+- **The LED while it rings** *(v3.21)*: red, **200 ms on / 200 ms off** (2.5 Hz — under 3 Hz), for as
+  long as the sounder plays `MODE` 1 or 2, whatever the duration; never for the chirp. Silent and
+  still in alarm: the alarm's 500 ms / 500 ms. Only a unit with a sounder ever shows it
+  (`SIOT_LED_RED_SOUND_BLINK`, mirrored on the tablet from `OUT_STATE` bits 4–6).
 - **Reports:** `OUT_STATE` bits 4–6 in every HEARTBEAT, and one extra HEARTBEAT at once on every
   change (§7.3). A log line on every change.
 - A battery unit has no sounder.

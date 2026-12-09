@@ -15,9 +15,11 @@ static const char *TAG = "siot_ui_led";
 
 /* ---- Pattern engine (non-blocking, 50 ms esp_timer tick) — from siot_led.c
  * WHITE_BLINK / BLUE_BLINK / RED_ALARM_BLINK run at 1 Hz (500 ms on / 500 ms off);
+ * RED_SOUND_BLINK at 2.5 Hz (200 ms on / 200 ms off) while the sounder rings;
  * GREEN_BLINK / RED_BLINK are a 250 ms flash every 5 s. */
 #define LED_TICK_MS            50
 #define BLINK_HALF_TICKS       10   /* 500 ms on / 500 ms off */
+#define SOUND_HALF_TICKS       (SIOT_LED_SOUND_MS / LED_TICK_MS) /* 200 ms on / 200 ms off */
 #define SLOW_PERIOD_TICKS     100   /* 5 s */
 #define SLOW_ON_TICKS           5   /* 250 ms flash */
 #define BREATHE_PERIOD_TICKS   60   /* 3 s up and down */
@@ -40,6 +42,7 @@ static bool     s_is_board;
 static uint8_t  s_state = SIOT_STATE_SETUP;
 static uint8_t  s_level;
 static bool     s_alarm;
+static bool     s_sounding;          /* the sounder plays an alarm sound now (evacuate / alert) */
 static bool     s_survey;            /* window open: TEST locked, base pattern dark */
 
 static void led_set_rgb(bool r, bool g, bool b, uint8_t duty)
@@ -74,6 +77,7 @@ static void pattern_to_rgb(siot_led_pattern_t p, uint32_t phase, bool *r, bool *
     case SIOT_LED_RED_SOLID:       *r = true; break;
     case SIOT_LED_RED_BLINK:       *r = slow_on; break;
     case SIOT_LED_RED_ALARM_BLINK: *r = on; break;
+    case SIOT_LED_RED_SOUND_BLINK: *r = ((phase / SOUND_HALF_TICKS) & 1) == 0; break;
     case SIOT_LED_BLUE_BLINK:      *b = on; break;
     case SIOT_LED_BLUE_SOLID:      *b = true; break;
     case SIOT_LED_CYAN_SOLID:      *g = true; *b = true; break;
@@ -215,6 +219,9 @@ static void on_tx(uint8_t msg_type)
 
 static siot_led_pattern_t pattern_for_state(void)
 {
+    /* Red is the alarm; fast = its sounder is ringing now, slow = in alarm
+     * and silent (v3.21). Only a unit with a sounder ever posts SOUNDER. */
+    if (s_sounding) return SIOT_LED_RED_SOUND_BLINK;
     if (s_alarm) return SIOT_LED_RED_ALARM_BLINK;
     if (s_survey) return SIOT_LED_OFF; /* lifecycle §6: dark = survey running, button locked */
     switch (s_state) {
@@ -265,6 +272,12 @@ static void on_event(siot_evt_id_t id, const void *data, void *ctx)
         s_alarm = false;
         apply_state();
         break;
+    case SIOT_EVT_SOUNDER: { /* never the test chirp: that is not an alarm sound */
+        const uint8_t mode = ((const siot_evt_sounder_t *)data)->mode;
+        s_sounding = mode == 1 || mode == 2; /* SOUND MODE evacuate / alert (protocol §7.6) */
+        apply_state();
+        break;
+    }
     case SIOT_EVT_IDENTIFY: {
         uint32_t s = ((const siot_evt_identify_t *)data)->seconds;
         if (s == 0) s = SIOT_LED_IDENTIFY_DEFAULT_S;

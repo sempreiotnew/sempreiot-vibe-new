@@ -146,6 +146,7 @@ plus FACTORY_RESET (button ≥ 5 s) and UNPROVISIONED_FACTORY (no identity)
 | Survey, pressed unit | dark 4.5 s, one 400 ms blink per answering unit in that link's colour; one red blink = nobody | Button locked while dark |
 | IDENTIFY | blue blink, 1 s period, N s | Suppresses traffic pulses meanwhile |
 | Alarm latched | red blink, 500 ms on / 500 ms off | Until `RESET` (2026-11-11; was red solid) |
+| Its sounder is ringing | red fast blink, 200 ms on / 200 ms off | Only a unit with a sounder (the siren, the bench devkit), while it plays evacuate or alert; wins over the alarm blink (protocol 3.21 §14.13, 2026-12-08) |
 | Factory-reset armed | white solid ≥ 5 s | Then reboot into setup |
 | Unprovisioned factory | red slow | No `id` / `pop` |
 

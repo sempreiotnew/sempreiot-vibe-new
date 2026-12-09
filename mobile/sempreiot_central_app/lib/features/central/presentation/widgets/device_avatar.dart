@@ -324,13 +324,19 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
   bool get _reduceMotion =>
       MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
+  /// The sound waves of a siren's model: while it really rings (its own
+  /// word, HEARTBEAT OUT_STATE). A unit that does not say what its sounder
+  /// does (older firmware) is drawn as before: sounding while in alarm.
+  static bool _sounding(TopologyNode node) =>
+      node.sounderMode == null ? node.alarmLatched : node.ringing;
+
   /// The clock runs only while something moves: a spinning model, or an
   /// alarm on a model that shows one.
   void _syncTicker() {
     final s = _sprites;
     final alarmFx = s != null &&
-        widget.node.alarmLatched &&
-        (s.hasAlarmLights || s.spec.alarmSound);
+        ((widget.node.alarmLatched && s.hasAlarmLights) ||
+            (_sounding(widget.node) && s.spec.alarmSound));
     final run = s != null && ((widget.spin && !_reduceMotion) || alarmFx);
     if (run && !_ticker.isActive) {
       _ticker.start();
@@ -449,7 +455,7 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
                 online: node.online,
                 isDark: context.isDark,
                 alarm: alarm,
-                sound: sprites.spec.alarmSound,
+                sound: sprites.spec.alarmSound && _sounding(node),
               ),
             ),
           ),

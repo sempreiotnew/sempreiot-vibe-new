@@ -344,6 +344,35 @@ static siot_netcore_cmd_hook_t s_cmd_hook;
 static void                   *s_cmd_hook_ctx;
 void siot_netcore_set_command_hook(siot_netcore_cmd_hook_t hook, void *ctx) { s_cmd_hook = hook; s_cmd_hook_ctx = ctx; }
 bool siot_netcore_alarm_active(void) { return s_alarm_active; }
+
+bool siot_netcore_alarm_is(uint8_t evt_code, uint8_t *fault_code)
+{
+    if (s_lock == NULL) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const bool is = s_alarm_active && s_alarm_payload[1] == evt_code;
+    if (is && fault_code) *fault_code = s_alarm_payload[14];
+    xSemaphoreGive(s_lock);
+    return is;
+}
+
+/* v3.21: asked from any task, done by netcore_task (end_alarm_locked). */
+static portMUX_TYPE s_end_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool         s_end_alarm_due;
+static uint8_t      s_end_alarm_code;
+static bool         s_end_alarm_announce; /* say it even with no latch left (a restart dropped it) */
+
+void siot_netcore_end_alarm(uint8_t evt_code, bool end)
+{
+    portENTER_CRITICAL(&s_end_mux);
+    if (end) {
+        s_end_alarm_due = true;
+        s_end_alarm_code = evt_code;
+    } else if (s_end_alarm_code == evt_code) {
+        s_end_alarm_due = false;
+        s_end_alarm_announce = false;
+    }
+    portEXIT_CRITICAL(&s_end_mux);
+}
 bool siot_netcore_board_reachable(void) { return board_reachable(now_ms()); }
 uint32_t siot_netcore_epoch(void) { return s_epoch_base ? now_epoch(now_ms()) : 0; }
 
@@ -510,6 +539,33 @@ static void emit_event(int64_t t, uint8_t evt_type, uint8_t evt_code, bool ack_r
     }
 }
 
+/* lock held, netcore_task. v3.21 §14.13: the alarm asked for by
+ * siot_netcore_end_alarm() ends — only that one. The latch and its
+ * re-announcement go, the central is told with EVENT OK of the same code
+ * (ACK asked, retried like a trouble), the LED follows. */
+static void end_alarm_locked(int64_t t)
+{
+    portENTER_CRITICAL(&s_end_mux);
+    const bool due = s_end_alarm_due;
+    const uint8_t code = s_end_alarm_code;
+    const bool announce = s_end_alarm_announce;
+    s_end_alarm_due = false;
+    s_end_alarm_announce = false;
+    portEXIT_CRITICAL(&s_end_mux);
+    if (!due) return;
+    const bool mine = s_alarm_active && s_alarm_payload[1] == code;
+    if (!mine && !(announce && !s_alarm_active)) return;
+    if (mine) {
+        s_alarm_active = false;
+        s_pending_used = false; /* the ALARM's fast retry: nothing left to repeat */
+        s_keep.alarm = 0;
+        keep_store();
+    }
+    ESP_LOGW(TAG, "the alarm of code 0x%02X ended by itself (its sound is over): no longer in alarm", code);
+    emit_event(t, SAFR_EVT_OK, code, true, true);
+    siot_evbus_post(SIOT_EVT_ALARM_CLEARED, NULL, 0);
+}
+
 /* A feature raises an event of this unit's own (protocol §7.1.6: heat,
  * humidity, sensor fault). ALARM latches and re-announces exactly like the
  * double tap's; TROUBLE asks for the central's ACK; OK / RESTORE is a plain
@@ -570,6 +626,10 @@ static void emit_heartbeat(int64_t t)
     p[SAFR_HB_OUT_STATE_OFF] = s_out_state;
     s_out_beat = false; /* this one says it */
     portEXIT_CRITICAL(&s_out_mux);
+    /* v3.21, bit 7: in the alarm its sounder raised. A receiver that holds
+     * that alarm and reads 0 here lets it go: a lost "ended" cannot keep a
+     * siren in alarm. */
+    if (s_alarm_active && s_alarm_payload[1] == SAFR_EC_SOUNDER_ON) p[SAFR_HB_OUT_STATE_OFF] |= SAFR_OUT_SOUND_ALARM;
     send_uplink(SAFR_MSG_HEARTBEAT, siot_safr_next_msg_id(), 0, p, sizeof(p));
 }
 
@@ -1087,6 +1147,7 @@ static void netcore_task(void *arg)
         /* §7.3 OUT_STATE: the sounder started, changed or stopped — one extra
          * HEARTBEAT at once; the regular beat keeps its own time. */
         if (s_out_beat && siot_link_mesh_level() > 0) emit_heartbeat(t);
+        end_alarm_locked(t);
 
         /* The best path (see PATH_QUIET_MS): may this unit move, and its own
          * advert — up to 2 s apart from one time to the next, so two units
@@ -1306,6 +1367,19 @@ esp_err_t siot_netcore_start(void)
     /* The alarm this unit was in when it restarted (see NO_PATH_RESTART_S):
      * still in alarm — the LED, and the re-announcement as soon as there is a
      * path. Only RESET from the central ends an alarm. */
+    if (s_keep.alarm && s_keep.alarm_payload[1] == SAFR_EC_SOUNDER_ON &&
+        s_keep.alarm_payload[14] == SAFR_SOUNDER_WITH_SOUND) {
+        /* v3.21: that alarm lasted as long as its sound, and a restarted
+         * sounder is silent: it is over. Said once there is a path. */
+        s_keep.alarm = 0;
+        keep_store();
+        portENTER_CRITICAL(&s_end_mux);
+        s_end_alarm_due = true;
+        s_end_alarm_code = SAFR_EC_SOUNDER_ON;
+        s_end_alarm_announce = true;
+        portEXIT_CRITICAL(&s_end_mux);
+        ESP_LOGW(TAG, "this unit restarted while its sounder rang for a time: silent now, that alarm is over");
+    }
     if (s_keep.alarm) {
         s_alarm_active = true;
         memcpy(s_alarm_payload, s_keep.alarm_payload, SAFR_EVENT_LEN);

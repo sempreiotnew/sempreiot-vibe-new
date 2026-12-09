@@ -86,6 +86,7 @@ What the LED tells you after that (one language for every unit):
 | green / yellow / red solid for 3 s | survey verdict on the unit whose TEST you pressed (§5) |
 | blue blink for N s | "Piscar" from the tablet (identify) |
 | red blink (500 ms on / 500 ms off) | in alarm, until it is reset |
+| red fast blink (200 ms on / 200 ms off) | a siren that is ringing now |
 
 If the scan says **"Este dispositivo já foi configurado"** **[Phase 1]**: another installer already did
 it, or it holds an old installation. To redo it, hold its button 5 s (§10) and start again.

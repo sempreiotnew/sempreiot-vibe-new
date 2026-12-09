@@ -255,6 +255,18 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
             .sendDelLimit(zoneId: target.zoneId, mac: target.mac));
   }
 
+  /// An attempt more of the save this session made for [target]: the same
+  /// SET_LIMIT again. The Central then sends every unit of it its limits at
+  /// once (it does so for any SET_LIMIT it takes, §15.4) instead of at its
+  /// once-a-minute pace. The save itself is not replaced: what the units
+  /// already confirmed stays. Null = nothing to send again (no save, or a
+  /// delete — a second DEL_LIMIT is refused, the entry is gone).
+  Future<LifecycleResult?> resend(LimitTarget target) async {
+    final values = state[target]?.values;
+    if (values == null) return null;
+    return ref.read(safrDownlinkProvider).sendSetLimit(target.limit(values));
+  }
+
   Future<LifecycleResult> _send(LimitTarget target, SafrLimitValues? values,
       EditorRole role, Future<LifecycleResult> Function() send) async {
     // Units already waiting for limits are being sent them: their clear

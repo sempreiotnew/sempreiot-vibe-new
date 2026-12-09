@@ -217,6 +217,65 @@ void main() {
     });
   });
 
+  group('the attempts of a save', () {
+    LimitUnitProgress at(int s,
+            {bool battery = false,
+            bool confirmed = false,
+            bool resends = true}) =>
+        limitUnitProgress(
+            started: true,
+            confirmed: confirmed,
+            battery: battery,
+            elapsedS: s,
+            resends: resends);
+
+    test('a mains unit: four attempts, 10 s each, then timed out', () {
+      expect(
+          limitUnitProgress(
+                  started: false, confirmed: false, battery: false, elapsedS: 0)
+              .state,
+          LimitUnitSend.waiting);
+      expect((at(0).state, at(0).attempt, at(0).secondsLeft),
+          (LimitUnitSend.sent, 1, 10));
+      expect((at(9).attempt, at(9).secondsLeft), (1, 1));
+      expect((at(10).attempt, at(10).secondsLeft), (2, 10));
+      expect((at(39).attempt, at(39).lastAttempt), (4, true));
+      expect(at(40).state, LimitUnitSend.failed);
+      expect(at(500, confirmed: true).state, LimitUnitSend.confirmed);
+      expect([
+        for (var s = 0; s <= 60; s++)
+          if (limitAttemptDue(battery: false, elapsedS: s)) s
+      ], [
+        10,
+        20,
+        30
+      ]);
+    });
+
+    test('a battery unit: three attempts, one per wake', () {
+      expect(at(64, battery: true).attempt, 1);
+      expect(at(65, battery: true).attempt, 2);
+      expect(at(194, battery: true).state, LimitUnitSend.sent);
+      expect(at(195, battery: true).state, LimitUnitSend.failed);
+      expect([
+        for (var s = 0; s <= 300; s++)
+          if (limitAttemptDue(battery: true, elapsedS: s)) s
+      ], [
+        65,
+        130
+      ]);
+    });
+
+    test('a delete cannot be sent again: one attempt, the long wait', () {
+      expect(at(89, resends: false).state, LimitUnitSend.sent);
+      expect(at(89, resends: false).attempts, 1);
+      expect(at(90, resends: false).state, LimitUnitSend.failed);
+      expect(at(149, battery: true, resends: false).state, LimitUnitSend.sent);
+      expect(
+          at(150, battery: true, resends: false).state, LimitUnitSend.failed);
+    });
+  });
+
   group('editor rules (§15.2)', () {
     test('steps stay inside the range and the distance of each pair', () {
       var v = warm;

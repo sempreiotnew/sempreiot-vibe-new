@@ -25,6 +25,10 @@ const ledSlowOnMs = 250;
 /// blink 500 ms on / 500 ms off.
 const ledBlinkHalfMs = 500;
 
+/// `SIOT_LED_SOUND_MS` — a unit whose sounder is ringing blinks red
+/// 200 ms on / 200 ms off (2.5 Hz), v3.21.
+const ledSoundHalfMs = 200;
+
 /// After a pulse the base resumes in its "off" part (`transient_done`:
 /// phase = BLINK_HALF_TICKS), so the next slow flash comes 4.5 s later and
 /// the alarm's red blink comes back dark for 500 ms, then lit.
@@ -57,7 +61,10 @@ const ledBreatheMaxDuty = 64 / 255;
 ///
 /// [redBlink] is `SIOT_LED_RED_ALARM_BLINK`, a unit in alarm: 500 ms on /
 /// 500 ms off until its alarm ends (red solid until 2026-11-11).
-enum LedBase { off, redBlink, greenFlash, magentaFlash }
+/// [redFastBlink] is `SIOT_LED_RED_SOUND_BLINK`: its sounder is ringing now
+/// (evacuate or alert), [ledSoundHalfMs] on / off — it wins over [redBlink],
+/// which is then "in alarm and silent" (2026-12-08, protocol 3.21).
+enum LedBase { off, redBlink, redFastBlink, greenFlash, magentaFlash }
 
 /// How bright a duty LOOKS. The real LED's output follows its PWM duty, and
 /// the eye reads light on a curve close to a cube root (CIE lightness): the
@@ -208,6 +215,10 @@ class LedTimeline {
     return switch (base) {
       LedBase.off => LedLook.dark,
       LedBase.redBlink => blinkOn ? const LedLook(LedColor.red) : LedLook.dark,
+      // `pattern_to_rgb`: on = (phase / SOUND_HALF_TICKS) & 1 == 0.
+      LedBase.redFastBlink => (phaseMs ~/ ledSoundHalfMs).isEven
+          ? const LedLook(LedColor.red)
+          : LedLook.dark,
       LedBase.greenFlash =>
         flashOn ? const LedLook(LedColor.green) : LedLook.dark,
       LedBase.magentaFlash =>

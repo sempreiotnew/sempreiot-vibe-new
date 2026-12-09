@@ -483,6 +483,12 @@ class SafrIngestService {
   /// v3.17 (§15.6): the user's limits — a bit set by the ALERT of a limit
   /// code, cleared by the EVENT of type OK with the same code. Never
   /// latched, never touched by a RESET.
+  /// v3.21 (§14.13): EVENT OK with the code SOUNDER_ON — a siren whose
+  /// sound was not "até o rearme" went silent: its alarm is over.
+  static bool _sounderAlarmEnded(SafrEventPayload p) =>
+      p.eventType == SafrEventType.okRestore &&
+      p.eventCode == SafrEventCode.sounderOn;
+
   static ({int? alarmCode, int? alarmTemp, int sensorWet, int limitWarnings})
       _eventState(
     SafrEventPayload p, {
@@ -585,6 +591,19 @@ class SafrIngestService {
         if (!duplicate) {
           if (p.outState != null) limitWarnings = p.limitWarnings!;
           sounderMode = p.sounderMode;
+          // v3.21 (§14.13): a siren's own alarm ("Sirene acionada") that
+          // was not "até o rearme" ends with its sound. The unit says so
+          // with EVENT OK SOUNDER_ON; were that one lost, its heartbeat
+          // says the same — it is no longer in that alarm (bit 7 clear).
+          // Only that alarm: any other is let go by the RESET alone.
+          if (p.sounderAlarm == false &&
+              alarmLatched == 1 &&
+              alarmCode == SafrEventCode.sounderOn.wire) {
+            alarmLatched = 0;
+            alarmLatchedAt = null;
+            alarmCode = null;
+            alarmTemp = null;
+          }
         }
         // The role from THIS frame, every time (2026-10-29): a battery leaf
         // asks its parent for an ACK on every heartbeat (spec §4 F_ACK_REQ,
@@ -634,6 +653,17 @@ class SafrIngestService {
           alarmTemp = s.alarmTemp;
           sensorWet = s.sensorWet;
           limitWarnings = s.limitWarnings;
+        }
+        // v3.21 (§14.13): the siren says its own alarm is over — the one
+        // exception to "only a RESET clears a latch", and only for the
+        // alarm its sounder raised.
+        if (!duplicate &&
+            _sounderAlarmEnded(p) &&
+            alarmCode == SafrEventCode.sounderOn.wire) {
+          alarmLatched = 0;
+          alarmLatchedAt = null;
+          alarmCode = null;
+          alarmTemp = null;
         }
       default:
         break;
@@ -738,11 +768,21 @@ class SafrIngestService {
     }
     // A replayed limit warning is of then, not of now (§15.6): the unit's
     // warnings are left as the live frames set them.
-    final s = _eventState(p,
+    var s = _eventState(p,
         alarmCode: existing?.alarmCode,
         alarmTemp: existing?.alarmTempTenths,
         sensorWet: existing?.sensorWet ?? 0,
         limitWarnings: existing?.limitWarnings ?? 0);
+    if (_sounderAlarmEnded(p) && s.alarmCode == SafrEventCode.sounderOn.wire) {
+      alarmLatched = 0;
+      alarmLatchedAt = null;
+      s = (
+        alarmCode: null,
+        alarmTemp: null,
+        sensorWet: s.sensorWet,
+        limitWarnings: s.limitWarnings,
+      );
+    }
 
     await db.into(db.meshDevices).insertOnConflictUpdate(
           MeshDevicesCompanion(

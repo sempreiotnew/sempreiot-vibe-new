@@ -501,6 +501,24 @@ String ruleAsActionLabel(ActionSpec? action) =>
         ? 'Até o rearme'
         : 'O tempo da ação (${secondsLabel(action.durationS)})';
 
+/// A fire rule whose sirens stop by themselves — "Por um tempo", or an
+/// action with a time of its own — while the fire alarm is still held:
+/// allowed, and never saved without the red alert and its two
+/// confirmations (2026-12-08). Null = no such risk; otherwise the time
+/// after which they stop, in words.
+String? ruleFireStopsAlone(SafrRule rule, ActionSpec? action) {
+  if (!rule.isFire) return null;
+  if (rule.duration == SafrRuleDuration.timed) {
+    return rule.seconds > 0 ? secondsLabel(rule.seconds) : null;
+  }
+  if (rule.duration == SafrRuleDuration.asAction &&
+      action != null &&
+      action.durationS != 0) {
+    return secondsLabel(action.durationS);
+  }
+  return null;
+}
+
 /// "1 sirene", "3 sirenes".
 String sirenCount(int n) => '$n ${n == 1 ? 'sirene' : 'sirenes'}';
 

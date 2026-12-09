@@ -30,6 +30,7 @@ void main() {
           {bool online = true,
           bool alarm = false,
           bool heard = true,
+          int? sounder,
           bool updating = false}) =>
       TopologyNode(
         mac: mac,
@@ -41,6 +42,7 @@ void main() {
         online: online,
         lastSeenAt: DateTime.now().toUtc(),
         alarmLatched: alarm,
+        sounderMode: sounder,
         heard: heard,
         updating: updating,
       );
@@ -229,6 +231,79 @@ void main() {
     expect(at(childMac, 1500), isNull);
     expect(at(childMac, 2000), LedColor.red);
     expect(engine.animating(find(childMac)), isTrue); // redrawn every frame
+  });
+
+  group('a sounder ringing (v3.21, SIOT_LED_RED_SOUND_BLINK)', () {
+    /// How long the LED stays as it is, from the first change after [from].
+    List<int> runs(String mac, int from, int count) {
+      final out = <int>[];
+      var last = at(mac, from);
+      int? since;
+      for (var t = from + 10; out.length < count; t += 10) {
+        final c = at(mac, t);
+        if (c == last) continue;
+        if (since != null) out.add(t - since);
+        since = t;
+        last = c;
+      }
+      return out;
+    }
+
+    test('red 200 ms on / 200 ms off while it rings — evacuate or alert', () {
+      for (final mode in [1, 2]) {
+        nodes = [
+          node(boardMac, SafrNodeRole.root, 0),
+          node(childMac, SafrNodeRole.node, 2, alarm: true, sounder: mode),
+        ];
+        expect(runs(childMac, 5000, 6), everyElement(ledSoundHalfMs));
+        expect({for (var t = 5000; t < 5400; t += 10) at(childMac, t)},
+            {LedColor.red, null});
+        expect(engine.animating(find(childMac)), isTrue);
+      }
+    });
+
+    test('it rings without a latch seen yet: fast red all the same', () {
+      nodes = [
+        node(boardMac, SafrNodeRole.root, 0),
+        node(childMac, SafrNodeRole.node, 2, sounder: 2),
+      ];
+      expect(runs(childMac, 5000, 4), everyElement(ledSoundHalfMs));
+    });
+
+    test('silent and still in alarm: back to 500 ms on / 500 ms off', () {
+      nodes = [
+        node(boardMac, SafrNodeRole.root, 0),
+        node(childMac, SafrNodeRole.node, 2, alarm: true, sounder: 0),
+      ];
+      tickAt(0, alarmUp(childMac));
+      expect(runs(childMac, 5000, 4), everyElement(ledBlinkHalfMs));
+    });
+
+    test('silent and its alarm over: dark', () {
+      nodes = [
+        node(boardMac, SafrNodeRole.root, 0),
+        node(childMac, SafrNodeRole.node, 2, sounder: 0),
+      ];
+      expect({for (var t = 5000; t < 6200; t += 50) at(childMac, t)}, {null});
+    });
+
+    test('the test chirp is not an alarm sound: no fast red', () {
+      nodes = [
+        node(boardMac, SafrNodeRole.root, 0),
+        node(childMac, SafrNodeRole.node, 2, sounder: 3),
+      ];
+      expect({for (var t = 5000; t < 6200; t += 50) at(childMac, t)}, {null});
+    });
+
+    test('never on a battery unit, never on a unit that is not heard', () {
+      nodes = [
+        node(boardMac, SafrNodeRole.root, 0),
+        node(leafMac, SafrNodeRole.leaf, 3, sounder: 2),
+        node(childMac, SafrNodeRole.node, 2, sounder: 2, online: false),
+      ];
+      expect({for (var t = 5000; t < 6200; t += 50) at(leafMac, t)}, {null});
+      expect({for (var t = 5000; t < 6200; t += 50) at(childMac, t)}, {null});
+    });
   });
 
   test('red follows the device: on while its ALARM re-announces arrive', () {

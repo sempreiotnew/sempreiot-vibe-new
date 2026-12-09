@@ -57,6 +57,11 @@ import 'topology_provider.dart';
 ///    screen then went dark on a unit still blinking). A unit that lost
 ///    its power lost its alarm too: its re-announces stop, and so does
 ///    the red, one period later.
+///    A unit whose sounder is ringing (protocol 3.21 §14.13, 2026-12-08)
+///    blinks red FAST, 200 ms on / 200 ms off (`SIOT_LED_RED_SOUND_BLINK`),
+///    and that wins over the alarm blink: the unit's own word, HEARTBEAT
+///    OUT_STATE bits 4–6 ([TopologyNode.ringing]) — evacuate or alert,
+///    never the test chirp, never a battery unit (it has no sounder).
 ///    The same "in alarm" ([inAlarm]) spreads the red rings from the unit
 ///    on the Rede map and on its Dispositivos card — a drawing of the
 ///    tablet, not a LED: a battery unit gets the rings too, though its
@@ -255,6 +260,10 @@ class DeviceLedEngine extends ChangeNotifier {
   LedBase baseOf(TopologyNode node) {
     if (node.layer == 0) return LedBase.magentaFlash;
     if (node.isLeaf) return LedBase.off; // no alarm LED on a leaf yet
+    // `pattern_for_state`: the sounder ringing wins over the alarm blink.
+    // The unit's own word (HEARTBEAT OUT_STATE, sent at once when it
+    // changes): never guessed from a rule or from a SOUND seen passing.
+    if (node.ringing) return LedBase.redFastBlink;
     if (_inAlarm(node)) return LedBase.redBlink;
     return node.layer == 1 ? LedBase.greenFlash : LedBase.off;
   }

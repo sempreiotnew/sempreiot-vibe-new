@@ -1220,8 +1220,10 @@ class _WireDetailScaffold extends ConsumerWidget {
           'Sensor molhado: umidade ≥ 99,7 % — as leituras da unidade não '
               'são confiáveis. Limpa com RESTORE de FAULT_CODE 6.',
         v2p.SafrEventCode.sounderOn =>
-          'Sirene acionada: a unidade recebeu SOUND e está em alarme até o '
-              'rearme (§14.13). Não é causa de incêndio.',
+          'Sirene acionada: a unidade recebeu SOUND e está em alarme '
+              '(§14.13) — até o rearme (FAULT_CODE 0) ou enquanto tocar '
+              '(FAULT_CODE 1; o fim vem como OK com este código). Não é '
+              'causa de incêndio.',
         v2p.SafrEventCode.smokeRising => 'Fumaça subindo — pré-alarme.',
         v2p.SafrEventCode.manualTest =>
           'Teste manual (botão) — distinto de alarme real (NFPA 72).',

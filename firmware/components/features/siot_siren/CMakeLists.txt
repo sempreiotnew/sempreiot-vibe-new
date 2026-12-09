@@ -12,7 +12,7 @@ set(srcs "src/siren_logic.c")
 set(priv "")
 if(NOT "${IDF_TARGET}" STREQUAL "linux")
     list(APPEND srcs "src/siot_siren.c")
-    set(priv esp_timer siot_netcore siot_safr siot_board_def siot_hal_gpio)
+    set(priv esp_timer siot_netcore siot_safr siot_board_def siot_hal_gpio siot_evbus)
 endif()
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS "include"

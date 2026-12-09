@@ -65,6 +65,11 @@ class TopologyNode {
   /// its product is the siren or the bench devkit.
   bool get hasSounder => SafrCaps.hasSounder(caps, productCode);
 
+  /// Its sounder is ringing an alarm sound right now (evacuate or alert —
+  /// never the test chirp), by its own word and only while it is heard.
+  /// What blinks its LED red fast (`SIOT_LED_RED_SOUND_BLINK`).
+  bool get ringing => online && (sounderMode == 1 || sounderMode == 2);
+
   /// What it is playing right now, by its own word and only while it is
   /// heard: "evacuação" / "alerta" / "bipe". Null = silent, not known, or
   /// not heard.

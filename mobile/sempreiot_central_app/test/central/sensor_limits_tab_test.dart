@@ -338,40 +338,91 @@ void main() {
       confirms(c, rack, zone(rackPending: false));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
       expect(find.byType(LimitSendSheet), findsNothing);
       expect(find.text('Limites confirmados pela Central e pelo dispositivo.'),
           findsOneWidget);
     });
 
+    String row(WidgetTester tester, String mac) =>
+        tester.widget<Text>(find.byKey(LimitSendSheet.unitTextKey(mac))).data!;
+    Future<void> wait(WidgetTester tester, Duration d) async {
+      await tester.pump(d);
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+
     testWidgets(
-        'a unit that does not confirm in its time: said, and '
-        '"Tentar de novo" sends the save again', (tester) async {
+        'no confirmation: the tablet tries again by itself and says which '
+        'attempt; all of them unanswered: timed out, with "Tentar de novo"',
+        (tester) async {
       await pump(tester, const Size(1280, 800), nodes: zone(rackPending: true));
       final c = await saveZone(tester);
       await tableBack(tester, c);
-      await tester.pump(limitUnitTimeoutMains - const Duration(seconds: 1));
-      expect(mark(tester, rack), Icons.done_rounded);
-      await tester.pump(const Duration(seconds: 2));
-      expect(mark(tester, rack), Icons.error_rounded);
-      expect(headline(tester), contains('1 dispositivo não confirmou'));
+      expect(row(tester, rack), contains('tentativa 1 de 4'));
+      expect(row(tester, rack), contains('nova tentativa em 10 s'));
       expect(link.sent, hasLength(1));
 
-      await tester.tap(find.byKey(LimitSendSheet.keyRetry));
-      await tester.pump(const Duration(milliseconds: 20));
+      await wait(tester, const Duration(seconds: 4));
+      expect(row(tester, rack), contains('nova tentativa em 6 s'));
+      expect(link.sent, hasLength(1));
+
+      // Every 10 s the same save goes again, by itself.
+      await wait(tester, const Duration(seconds: 6));
       expect(link.sent, hasLength(2));
       expect(link.sent.last, link.sent.first);
-      // Sent again: its time counts again, one check.
-      await tableBack(tester, c);
+      expect(row(tester, rack), contains('tentativa 2 de 4'));
+      await wait(tester, limitMainsAttemptEvery);
+      expect(row(tester, rack), contains('tentativa 3 de 4'));
+      await wait(tester, limitMainsAttemptEvery);
+      expect(link.sent, hasLength(4));
+      expect(row(tester, rack), contains('tentativa 4 de 4'));
+      expect(mark(tester, rack), Icons.done_rounded);
+      expect(find.byKey(LimitSendSheet.keyRetry), findsNothing);
+
+      // The fourth went unanswered too: timed out, nothing more is sent.
+      await wait(tester, limitMainsAttemptEvery);
+      expect(mark(tester, rack), Icons.error_rounded);
+      expect(row(tester, rack), contains('tempo esgotado'));
+      expect(headline(tester), contains('1 dispositivo não confirmou'));
+      await wait(tester, const Duration(seconds: 30));
+      expect(link.sent, hasLength(4));
+
+      // "Tentar de novo": the attempts start over, the first one now.
+      await tester.tap(find.byKey(LimitSendSheet.keyRetry));
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(link.sent, hasLength(5));
+      expect(row(tester, rack), contains('tentativa 1 de 4'));
       expect(mark(tester, rack), Icons.done_rounded);
       expect(find.byKey(LimitSendSheet.keyRetry), findsNothing);
 
       confirms(c, rack, zone(rackPending: false));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
       expect(find.byType(LimitSendSheet), findsNothing);
+      expect(find.text('Limites confirmados pela Central e pelo dispositivo.'),
+          findsOneWidget);
     });
 
-    testWidgets('a battery unit is waited for past the mains time',
+    testWidgets('a unit that confirms is not tried again', (tester) async {
+      await pump(tester, const Size(1280, 800),
+          nodes: zone(rackPending: true, leafPending: true));
+      final c = await saveZone(tester);
+      await tableBack(tester, c);
+      confirms(c, rack, zone(rackPending: false, leafPending: true));
+      await wait(tester, const Duration(seconds: 35));
+      // The mains unit answered: no 10 s attempts for it.
+      expect(link.sent, hasLength(1));
+      expect(mark(tester, rack), Icons.done_all_rounded);
+      // The attempt for the battery unit makes the Central send to the
+      // mains unit again: it keeps its two checks all the same.
+      c.read(topo.notifier).state = zone(rackPending: true, leafPending: true);
+      c.read(limitSaveProvider.notifier).pendingLimitsChanged(rack, true);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(mark(tester, rack), Icons.done_all_rounded);
+    });
+
+    testWidgets('a battery unit: one attempt per wake, three wakes',
         (tester) async {
       await pump(tester, const Size(1280, 800),
           nodes: zone(rackPending: true, leafPending: true));
@@ -379,17 +430,27 @@ void main() {
       await tableBack(tester, c);
       expect(headline(tester), contains('Dispositivo Bateria'));
       confirms(c, rack, zone(rackPending: false, leafPending: true));
-      await tester.pump(limitUnitTimeoutMains + const Duration(seconds: 1));
-      // The mains time is over; the battery unit's is not.
-      expect(mark(tester, rack), Icons.done_all_rounded);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(row(tester, leafMac), contains('tentativa 1 de 3'));
+      expect(row(tester, leafMac), contains('aguardando acordar'));
+
+      await wait(tester, limitBatteryAttemptEvery);
+      expect(link.sent, hasLength(2));
+      expect(row(tester, leafMac), contains('tentativa 2 de 3'));
+      await wait(tester, limitBatteryAttemptEvery);
+      expect(link.sent, hasLength(3));
+      expect(row(tester, leafMac), contains('tentativa 3 de 3'));
       expect(mark(tester, leafMac), Icons.done_rounded);
       expect(find.byKey(LimitSendSheet.keyRetry), findsNothing);
-      await tester.pump(limitUnitTimeoutBattery - limitUnitTimeoutMains);
+
+      await wait(tester, limitBatteryAttemptEvery);
       expect(mark(tester, leafMac), Icons.error_rounded);
       expect(find.byKey(LimitSendSheet.keyRetry), findsOneWidget);
+      expect(link.sent, hasLength(3));
       // It woke late and took them: confirmed all the same, and it closes.
       confirms(c, leafMac, zone(rackPending: false, leafPending: false));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.byType(LimitSendSheet), findsNothing);
       expect(
@@ -404,6 +465,7 @@ void main() {
       await tableBack(tester, c);
       await tester.tap(find.byTooltip('Fechar'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.byType(LimitSendSheet), findsNothing);
       String status() =>
@@ -421,7 +483,11 @@ void main() {
         final c = await saveZone(tester);
         expect(tester.takeException(), isNull);
         await tableBack(tester, c);
-        await tester.pump(limitUnitTimeoutBattery + const Duration(seconds: 1));
+        // While the attempts run (the longest row text), and timed out.
+        await tester.pump(const Duration(seconds: 3));
+        expect(tester.takeException(), isNull);
+        await tester.pump(limitBatteryAttemptEvery * limitBatteryAttempts);
+        await tester.pump(const Duration(milliseconds: 20));
         expect(tester.takeException(), isNull);
         expect(find.byKey(LimitSendSheet.keyRetry), findsOneWidget);
       });

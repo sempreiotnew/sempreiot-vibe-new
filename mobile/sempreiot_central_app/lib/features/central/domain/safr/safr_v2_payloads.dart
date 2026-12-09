@@ -530,6 +530,10 @@ class SafrHeartbeatPayload extends SafrV2Payload {
   /// 3 chirp); null when it was not sent.
   int? get sounderMode => outState == null ? null : (outState! >> 4) & 0x07;
 
+  /// v3.21, bit 7 of [outState]: the unit is in the alarm its sounder
+  /// raised (SOUNDER_ON). Null when the byte was not sent.
+  bool? get sounderAlarm => outState == null ? null : outState! & 0x80 != 0;
+
   /// v3.16 HUMIDITY (spec §7.3), whole %: at offset 23 for every sender (a
   /// battery unit fills 20–22 with "not there"). Null when not sent (a
   /// heartbeat of 23 bytes or less) or 0xFF.

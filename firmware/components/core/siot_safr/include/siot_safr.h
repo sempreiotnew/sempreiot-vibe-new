@@ -261,6 +261,10 @@ extern "C" {
 #define SAFR_OUT_LIMITS_MASK  0x0F /* bit 0 TEMP_HIGH · 1 TEMP_LOW · 2 HUMIDITY_HIGH · 3 HUMIDITY_LOW */
 #define SAFR_OUT_SOUND_SHIFT  4
 #define SAFR_OUT_SOUND_MASK   0x70 /* the SOUND MODE playing now */
+#define SAFR_OUT_SOUND_ALARM  0x80 /* v3.21: this unit is in the alarm its sounder raised (SOUNDER_ON) */
+/* v3.21 §14.13: FAULT_CODE of an ALARM SOUNDER_ON — how that alarm ends. */
+#define SAFR_SOUNDER_UNTIL_RESET 0 /* held until the RESET ("até o rearme") */
+#define SAFR_SOUNDER_WITH_SOUND  1 /* ends by itself when the sound ends ("por um tempo", "enquanto durar") */
 
 /* Rules and actions (v3.18, §14.3 / §14.10 / §14.11 / §14.12), board only. */
 #define SAFR_SEL_ANY            0  /* everywhere / every output */

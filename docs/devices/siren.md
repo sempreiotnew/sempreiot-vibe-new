@@ -53,7 +53,7 @@ board does), not a leaf (never sleeps).
 | 2.2–2.5 | Mesh, failover, uplink / downlink | as the node |
 | 2.7 | Parent role for leafs | as the node (`features/siot_leafmgr`) |
 | 5.2 | `SILENCE` / `RESET` | stop the sounder (`SILENCE` keeps the alarm latched) |
-| 5.2 | In alarm while told to sound *(protocol 3.19, 2026-12-02)* | a `SOUND` that starts evacuate or alert (any duration, never the test chirp) makes the siren a unit **in alarm**: EVENT ALARM `SOUNDER_ON` (`0x13`), LED red blink 500 ms / 500 ms, "em alarme — Sirene acionada" on the tablet. It stays in alarm after the sound ends or is silenced; only its own `RESET` (Rearmar / Rearmar tudo) clears it. Never a fire cause for the rules. Rearmed while its cause is still there (the detector still in alarm, the limit warning still raised), the board sounds it again 5 s later (protocol §14.10 item 10); `SILENCE` quiets it without that |
+| 5.2 | In alarm while told to sound *(protocol 3.19, 2026-12-02)* | a `SOUND` that starts evacuate or alert (any duration, never the test chirp) makes the siren a unit **in alarm**: EVENT ALARM `SOUNDER_ON` (`0x13`), LED red blink 500 ms / 500 ms, "em alarme — Sirene acionada" on the tablet. *(protocol 3.21, 2026-12-08)* How the alarm ends follows the rule's "Por quanto tempo": **"Até o rearme"** — it stays in alarm after the sound is silenced, only its own `RESET` (Rearmar / Rearmar tudo) clears it; **"Por um tempo"** / **"Enquanto durar"** — it is in alarm while it rings and goes back to normal by itself when the sound ends (the time ran out, or the cause is back to normal): "Sirene desligada" on the tablet, no rearme needed. While it rings its LED blinks red fast (200 ms / 200 ms). Never a fire cause for the rules. Rearmed while its cause is still there (the detector still in alarm, the limit warning still raised), the board sounds it again 5 s later (protocol §14.10 item 10); `SILENCE` quiets it without that |
 | 5.6 | `COMMAND SOUND {MODE, T}` | `1` evacuate (temporal-3: three 0.5 s pulses 0.5 s apart, 1.5 s off), `2` alert (on), `3` chirp (0.1 s every 2 s), `0` off; `T` seconds, `0` = until told to stop. While it evacuates until the rearme another mode is acknowledged and ignored. A restart starts silent. The state rides the heartbeat (`OUT_STATE` bits 4–6) and one extra heartbeat goes at once on every change |
 | 5.3 | Test button | `MANUAL_TEST` walk test, survey without a path |
 | 5.4 | `IDENTIFY` | blue blink |
@@ -80,7 +80,7 @@ in `tools/pinmap/pinmap.yaml`.
 ## 6. LED language
 
 Exactly the node's (reference row 7.7): white blink setup · white breathe finding the network · green
-flash root / off child · blue / cyan traffic pulses · red blink (500 ms on / 500 ms off) = alarm latched (this unit sounding).
+flash root / off child · blue / cyan traffic pulses · red **fast** blink (200 ms on / 200 ms off) = its sounder is ringing now · red blink (500 ms on / 500 ms off) = in alarm and silent (protocol 3.21, 2026-12-08).
 
 ## 7. Open items
 

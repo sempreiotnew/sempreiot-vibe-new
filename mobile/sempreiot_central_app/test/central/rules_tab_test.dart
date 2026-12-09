@@ -553,6 +553,71 @@ void main() {
     expect(audit!.single.action, 'rule_set');
   });
 
+  testWidgets(
+      'a fire rule whose sirens stop by themselves: the red alert, the tick '
+      'and Salvar twice', (tester) async {
+    await pump(tester, const Size(1280, 800));
+    final save = find.byKey(RuleEditor.keySave);
+    VoidCallback? onSave() => tester.widget<ButtonStyleButton>(save).onPressed;
+    String label() => tester
+        .widget<Text>(find.descendant(of: save, matching: find.byType(Text)))
+        .data!;
+    // Rule 1 is a fire rule, "Até o rearme": no alert.
+    expect(find.byKey(RuleEditor.keyFireAlert), findsNothing);
+
+    await tap(tester, find.byKey(RuleEditor.keyDurationTimed));
+    expect(find.byKey(RuleEditor.keyFireAlert), findsOneWidget);
+    expect(find.textContaining('as sirenes param sozinhas depois de'),
+        findsOneWidget);
+    // Changed and valid, and still not to be saved: the tick first.
+    expect(onSave(), isNull);
+
+    await tap(tester, find.byKey(RuleEditor.keyFireAck));
+    expect(onSave(), isNotNull);
+    expect(label(), 'Salvar na Central');
+    // First tap: nothing is sent, the button asks again, in red.
+    await tap(tester, save);
+    expect(link.rules, isEmpty);
+    expect(label(), 'Confirmar: salvar mesmo assim');
+    // Second tap: sent.
+    await tap(tester, save);
+    expect(link.rules, hasLength(1));
+    expect(link.rules.single.duration, SafrRuleDuration.timed);
+  });
+
+  for (final s in sizes.entries) {
+    testWidgets('that alert is laid out without overflow — ${s.key}',
+        (tester) async {
+      await pump(tester, s.value);
+      if (find.byType(RuleEditor).evaluate().isEmpty) {
+        await tap(tester, find.byKey(RuleCard.cardKey(1)));
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      await tap(tester, find.byKey(RuleEditor.keyDurationTimed));
+      expect(find.byKey(RuleEditor.keyFireAlert), findsOneWidget);
+      await tap(tester, find.byKey(RuleEditor.keyFireAck));
+      await tap(tester, find.byKey(RuleEditor.keySave));
+      expect(find.text('Confirmar: salvar mesmo assim'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('that alert: a change of the rule asks for both again',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    final save = find.byKey(RuleEditor.keySave);
+    VoidCallback? onSave() => tester.widget<ButtonStyleButton>(save).onPressed;
+    await tap(tester, find.byKey(RuleEditor.keyDurationTimed));
+    await tap(tester, find.byKey(RuleEditor.keyFireAck));
+    await tap(tester, save); // armed
+    // The rule changes: neither confirmation is kept.
+    await tap(tester,
+        find.byKey(RuleEditor.effectKey(const SafrSelector.everywhere())));
+    expect(find.byKey(RuleEditor.keyFireAlert), findsOneWidget);
+    expect(onSave(), isNull);
+    expect(link.rules, isEmpty);
+  });
+
   testWidgets('a refusal is said, and nothing is shown as confirmed',
       (tester) async {
     await pump(tester, const Size(1280, 800));
