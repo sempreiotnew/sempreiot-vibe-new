@@ -66,8 +66,8 @@ menu "SempreIoT sensors (siot_sensor)"
             (it must not answer), finds how long after the enable it answers,
             scans the bus, reads the configuration back and samples the
             interrupt wire ("DIAG n/6" lines); then one line per reading.
-            When the sensor only answers with a longer wait after the enable,
-            this build keeps that wait. Built by `build.sh node --sensor-1v8`;
+            The enable is held low for 300 ms first, so that its rise is timed
+            from rest: this build starts 300 ms later. Built by `build.sh node --sensor-1v8`;
             never in a product image (docs/ota/before-production.md item 16).
 
 endmenu

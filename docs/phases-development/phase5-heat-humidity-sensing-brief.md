@@ -165,7 +165,7 @@ and nothing else depends on it being exact.
 | Resolution | 14 bit temperature, 14 bit humidity | [proposed] | costs 1.3 ms per sample |
 | I2C speed | 100 kHz (the sensor allows 10–400 kHz) | [proposed] | |
 | Wait after sensor power-up | 3 ms | datasheet | |
-| Wait after opening the level shifter (GPIO 38) | 1 ms | [proposed] [bench] | |
+| Wait after opening the level shifter (GPIO 38) | until the sensor answers: first try after 4 ms, then every 10 ms, at most 500 ms; then half of that time again | [bench] | Measured 2026-12-09 on the first 1.8 V board: no answer 28 ms after the enable, an answer only after more than 50 ms. A fixed 1 ms, then 10 ms, both failed. The shifter is opened once at start and stays open (§9) |
 | Supply correction | −0.08 °C × (supply − 1.8 V): −0.12 °C at 3.3 V, 0 at 1.8 V | datasheet | one build setting |
 | Enclosure offset (register 0x08, 0.16 °C steps) | 0 | [open] | measured in the real housing |
 
@@ -266,7 +266,8 @@ configured so both families run one driver.
 - `components/platform/siot_sensor`: the real HDC2080 backend behind the existing interface
   (`driver/i2c_master.h`, the 5.x driver). The `#error` at `siot_sensor.c:22` already names it.
   New calls needed: arm the threshold, read-and-clear the interrupt status, a health check. It always
-  opens the level shifter before a transaction and closes it after (§9).
+  opens the level shifter once, at start, waits for the sensor to answer and leaves it open while the unit
+  is awake (§9; until 2026-12-09 it was opened and closed around every transaction).
 - `components/features/siot_sensing` (new, both images — phase 4 brief §2.1): the rules, the history,
   host-testable with no hardware.
 - The mock backend stays, and gains a scripted temperature ramp so the rules run on a devkit.
@@ -381,7 +382,7 @@ the rules, the history and the sleep logic never see the voltage.
 | | 3.3 V development unit | 1.8 V final product | How it is handled |
 |---|---|---|---|
 | Temperature correction | −0.12 °C | none | one build setting (supply in mV) |
-| Level shifter (GPIO 38) | absent | must be open while talking to the sensor | the driver **always** opens it, waits, talks, closes it, and closes it before sleep |
+| Level shifter (GPIO 38) | absent | must be open while talking to the sensor | the driver **always** opens it at start, waits until the sensor answers and keeps it open while the unit is awake; a deep sleep resets the pin, so it is closed during sleep. Not closed between two exchanges: the enable of the first 1.8 V board needs more than 50 ms to rise (bench, 2026-12-09) |
 | Interrupt wire to GPIO 4 | direct | depends on H1, H2 | hardware only |
 
 Two ways to make the bench behave like the product:
@@ -396,7 +397,7 @@ Two ways to make the bench behave like the product:
 **First detector PCB at 1.8 V (2026-12-03).** `firmware/build.sh node --sensor-1v8` builds the node
 for it: supply taken as 1800 mV, and a bus check at every start — `DIAG 1/6` … `6/6` in the log: the
 idle lines with the shifter closed and open, a probe with the shifter closed (the sensor must not
-answer), the wait the sensor needs after the enable (1 / 10 / 50 ms), a bus scan, the registers read
+answer), how long after the enable the sensor answers, timed from rest (the enable is first held low for 300 ms), a bus scan, the registers read
 back and the interrupt wire sampled 50 times — then one line per reading. The last step is the bench
 answer to H2: an idle wire that reads low or flickers is a 1.8 V high the ESP32 does not accept. Bench
 only (`docs/ota/before-production.md` item 16). Not yet run on the board.

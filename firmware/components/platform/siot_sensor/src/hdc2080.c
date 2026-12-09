@@ -11,14 +11,18 @@
  *     and a sensor that lost it fails that reading (→ SENSOR_FAULT upstream)
  *     and is configured again.
  *
- * The level shifter (PCA9306, pin i2c_en) is opened around EVERY exchange and
- * closed after, on every unit: the final product needs it, the 3.3 V
- * development unit has nothing on that pin (brief §9).
+ * The level shifter (PCA9306, pin i2c_en) is opened ONCE, at start, and stays
+ * open while the unit is awake, on every unit (the 3.3 V development unit has
+ * nothing on that pin, brief §9). It is not closed between two exchanges: on
+ * the first 1.8 V board the enable takes more than 50 ms to rise after having
+ * been low (bench, 2026-12-09), so a shifter closed after every exchange made
+ * every reading fail. The start waits until the sensor answers, not a fixed
+ * time. A deep sleep resets the pin: the shifter is closed while a unit sleeps.
  *
  * CONFIG_SIOT_SENSOR_BUS_DIAG (bench, `build.sh node --sensor-1v8`): a numbered
  * check of the bus at every start ("DIAG n/6" lines) and one line per reading,
- * for the first 1.8 V boards. It changes one thing in the behaviour: when the
- * sensor only answers with a longer wait after the enable, that wait is kept.
+ * for the first 1.8 V boards. It adds 300 ms to the start (the enable is held
+ * low first, to time its rise from rest).
  */
 #include "sensor_backend.h"
 
@@ -30,6 +34,9 @@
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "siot_board_def.h"
 
@@ -53,7 +60,9 @@ static const char *TAG = "hdc2080";
 #define TH_CODE_57C        151  /* 56.83 °C: the last step at or below 57.0 °C */
 #define I2C_HZ             100000
 #define XFER_TIMEOUT_MS    50
-#define SHIFTER_SETTLE_US  1000
+#define SHIFTER_SETTLE_US  1000 /* a shifter that opens at once: the first try comes this soon */
+#define SHIFTER_POLL_MS    10   /* then one try every 10 ms ... */
+#define SHIFTER_OPEN_MAX_MS 500 /* ... for at most this long */
 #define POWER_UP_US        3000 /* datasheet §8.5.2: ready at most 3 ms after power-up / reset */
 #define READBACK_EVERY     30   /* readings between two configuration read-backs */
 
@@ -67,35 +76,53 @@ static bool    s_present;      /* the model has a sensor bus */
 static bool    s_found;        /* an HDC2080 answered with its identity */
 static uint8_t s_th_code = TH_CODE_57C;
 static uint8_t s_since_readback;
-static uint32_t s_settle_us = SHIFTER_SETTLE_US;
 static uint32_t s_reads_ok, s_reads_failed, s_config_lost; /* since boot, for the logs */
 
-static void bus_open(void)
+static void shifter_set(int level)
 {
-    if (s_en_pin == SIOT_PIN_NONE) return;
-    gpio_set_level((gpio_num_t)s_en_pin, 1);
-    esp_rom_delay_us(s_settle_us);
+    if (s_en_pin != SIOT_PIN_NONE) gpio_set_level((gpio_num_t)s_en_pin, level);
 }
 
-static void bus_close(void)
+/* Opens the level shifter and waits until a sensor address answers: the time
+ * the enable takes to rise depends on the board (more than 50 ms on the first
+ * 1.8 V board), so it is measured, not assumed. Leaves the shifter OPEN.
+ * Returns the milliseconds it took, -1 when nothing answered in
+ * SHIFTER_OPEN_MAX_MS. Task context (it sleeps between two tries). */
+static int shifter_open_wait(void)
 {
-    if (s_en_pin != SIOT_PIN_NONE) gpio_set_level((gpio_num_t)s_en_pin, 0);
+    const int64_t t0 = esp_timer_get_time();
+    shifter_set(1);
+    esp_rom_delay_us(SHIFTER_SETTLE_US + POWER_UP_US);
+    for (;;) {
+        for (size_t i = 0; i < sizeof(ADDRS); i++) {
+            const esp_err_t err = i2c_master_probe(s_bus, ADDRS[i], XFER_TIMEOUT_MS);
+            if (err == ESP_ERR_TIMEOUT) i2c_master_bus_reset(s_bus);
+            if (err != ESP_OK) continue;
+            const int took_ms = (int)((esp_timer_get_time() - t0) / 1000);
+            /* A slow enable: the first answer comes while it is still rising.
+             * Half of that time again before the first real exchange. */
+            if (took_ms > SHIFTER_POLL_MS) vTaskDelay(pdMS_TO_TICKS(took_ms / 2) + 1);
+            return took_ms;
+        }
+        if (esp_timer_get_time() - t0 >= (int64_t)SHIFTER_OPEN_MAX_MS * 1000) return -1;
+        vTaskDelay(pdMS_TO_TICKS(SHIFTER_POLL_MS));
+    }
 }
 
-/* bus open */
+/* shifter open */
 static esp_err_t reg_write(uint8_t reg, uint8_t value)
 {
     const uint8_t buf[2] = {reg, value};
     return i2c_master_transmit(s_dev, buf, sizeof(buf), XFER_TIMEOUT_MS);
 }
 
-/* bus open */
+/* shifter open */
 static esp_err_t reg_read(uint8_t reg, uint8_t *out, size_t len)
 {
     return i2c_master_transmit_receive(s_dev, &reg, 1, out, len, XFER_TIMEOUT_MS);
 }
 
-/* bus open. The four registers this driver owns, as it wants them? */
+/* shifter open. The four registers this driver owns, as it wants them? */
 static bool config_matches(void)
 {
     uint8_t ie, th, cfg;
@@ -106,7 +133,7 @@ static bool config_matches(void)
     return ie == INT_ENABLE_TH_ONLY && th == s_th_code && (cfg & (uint8_t)~CONFIG_SOFT_RESET) == CONFIG_VALUE;
 }
 
-/* bus open */
+/* shifter open */
 static esp_err_t configure(void)
 {
     esp_err_t err;
@@ -119,7 +146,7 @@ static esp_err_t configure(void)
     return ESP_OK;
 }
 
-/* bus open: an HDC2080 at `addr`? */
+/* shifter open: an HDC2080 at `addr`? */
 static bool identify(uint8_t addr)
 {
     if (i2c_master_probe(s_bus, addr, XFER_TIMEOUT_MS) != ESP_OK) return false;
@@ -171,7 +198,7 @@ static void diag_lines(const siot_board_def_t *bd, const char *when, int *sda, i
              bd->i2c_sda, *sda, bd->i2c_scl, *scl);
 }
 
-/* The bus exists, the enable is low. Leaves the enable low. */
+/* The bus exists, the enable is low. Leaves the shifter OPEN (as shifter_open_wait). */
 static void diag_bus(const siot_board_def_t *bd)
 {
     int sda, scl;
@@ -205,8 +232,8 @@ static void diag_bus(const siot_board_def_t *bd)
 
     /* 3: shifter open. Both sides are joined: the 1.8 V side can now pull the lines down. */
     ESP_LOGI(TAG, "DIAG 3/6 level shifter OPEN (GPIO %d = 1):", s_en_pin);
-    bus_open();
-    esp_rom_delay_us(POWER_UP_US);
+    shifter_set(1);
+    esp_rom_delay_us(SHIFTER_SETTLE_US + POWER_UP_US);
     diag_lines(bd, "shifter open", &sda, &scl);
     if (!sda || !scl) {
         ESP_LOGE(TAG, "DIAG 3/6 FAIL: a line went low when the shifter opened: the 1.8 V side holds it down"
@@ -214,40 +241,24 @@ static void diag_bus(const siot_board_def_t *bd)
     } else {
         ESP_LOGI(TAG, "DIAG 3/6 ok: lines stay high with both sides joined");
     }
-    bus_close();
+    shifter_set(0);
 
-    /* 4: does the sensor answer, and how long after the enable? */
-    static const uint32_t WAITS_US[] = {SHIFTER_SETTLE_US, 10000, 50000};
-    bool answered = false;
-    for (size_t w = 0; w < sizeof(WAITS_US) / sizeof(WAITS_US[0]) && !answered; w++) {
-        esp_rom_delay_us(2000); /* closed for a moment between two tries */
-        s_settle_us = WAITS_US[w];
-        bus_open();
-        esp_rom_delay_us(POWER_UP_US);
-        for (size_t i = 0; i < sizeof(ADDRS); i++) {
-            const esp_err_t err = diag_probe(ADDRS[i]);
-            ESP_LOGI(TAG, "DIAG 4/6 wait %lu us after the enable, probe 0x%02X: %s", (unsigned long)WAITS_US[w],
-                     ADDRS[i], probe_text(err));
-            if (err == ESP_OK) answered = true;
-        }
-        bus_close();
-    }
-    if (!answered) {
-        s_settle_us = SHIFTER_SETTLE_US;
-        ESP_LOGE(TAG, "DIAG 4/6 FAIL: no HDC2080 at 0x40 or 0x41, even 50 ms after the enable. With steps 2 and 3"
+    /* 4: how long after the enable does the sensor answer, starting from rest? */
+    vTaskDelay(pdMS_TO_TICKS(300)); /* closed long enough for the enable to fall back */
+    const int took_ms = shifter_open_wait();
+    if (took_ms < 0) {
+        ESP_LOGE(TAG, "DIAG 4/6 FAIL: no HDC2080 at 0x40 or 0x41, even %d ms after the enable. With steps 2 and 3"
                       " ok the wires are alive and the sensor is silent: check its 1.8 V supply, the shifter's"
-                      " two reference voltages, and SDA / SCL not swapped");
-    } else if (s_settle_us != SHIFTER_SETTLE_US) {
-        ESP_LOGW(TAG, "DIAG 4/6 WARNING: the sensor answers only %lu us after the enable, not %d us: the enable"
-                      " rises slowly on this board. THIS BUILD KEEPS %lu us; SHIFTER_SETTLE_US must change",
-                 (unsigned long)s_settle_us, SHIFTER_SETTLE_US, (unsigned long)s_settle_us);
+                      " two reference voltages, and SDA / SCL not swapped", SHIFTER_OPEN_MAX_MS);
+    } else if (took_ms > SHIFTER_POLL_MS) {
+        ESP_LOGW(TAG, "DIAG 4/6 WARNING: the sensor answers only %d ms after the enable (after 300 ms closed): the"
+                      " enable rises slowly on this board. The driver waited for it, and keeps the shifter open"
+                      " from here on", took_ms);
     } else {
-        ESP_LOGI(TAG, "DIAG 4/6 ok: the sensor answers %d us after the enable", SHIFTER_SETTLE_US);
+        ESP_LOGI(TAG, "DIAG 4/6 ok: the sensor answers %d ms after the enable", took_ms);
     }
 
     /* 5: everything on the bus (the smoke sensor shares it on the detector PCB). */
-    bus_open();
-    esp_rom_delay_us(POWER_UP_US);
     int found = 0;
     for (uint8_t a = 0x08; a <= 0x77; a++) {
         const esp_err_t err = i2c_master_probe(s_bus, a, XFER_TIMEOUT_MS);
@@ -261,7 +272,6 @@ static void diag_bus(const siot_board_def_t *bd)
             break;
         }
     }
-    bus_close();
     ESP_LOGI(TAG, "DIAG 5/6 scan 0x08..0x77 done: %d chip(s) answered", found);
 }
 
@@ -348,15 +358,18 @@ esp_err_t hdc2080_init(void)
 
 #if CONFIG_SIOT_SENSOR_BUS_DIAG
     diag_bus(bd);
+#else
+    const int took_ms = shifter_open_wait();
+    if (took_ms > SHIFTER_POLL_MS) {
+        ESP_LOGW(TAG, "the sensor answered only %d ms after the level-shifter enable (GPIO %d)", took_ms, s_en_pin);
+    }
 #endif
-    bus_open();
-    esp_rom_delay_us(POWER_UP_US);
     uint8_t addr = 0;
     for (size_t i = 0; i < sizeof(ADDRS) && !s_found; i++) {
         if (identify(ADDRS[i])) { s_found = true; addr = ADDRS[i]; }
     }
     if (!s_found) {
-        bus_close();
+        shifter_set(0);
         ESP_LOGE(TAG, "no HDC2080 at 0x40 or 0x41 (SDA %d, SCL %d, enable %d): SENSOR_FAULT", bd->i2c_sda,
                  bd->i2c_scl, s_en_pin);
         return ESP_OK; /* present but not answering: every read fails, the rules raise the fault */
@@ -376,8 +389,7 @@ esp_err_t hdc2080_init(void)
     diag_sensor(addr);
     ESP_LOGW(TAG, "DIAG ---- end of the bus check; one line per reading follows ----");
 #endif
-    bus_close();
-    return ESP_OK;
+    return ESP_OK; /* the shifter stays open */
 }
 
 bool hdc2080_present(void) { return s_present; }
@@ -391,12 +403,10 @@ bool hdc2080_read(siot_sensor_env_t *out)
     out->rh_c100 = 0;
     if (!s_found) return false;
 
-    bus_open();
     if (++s_since_readback >= READBACK_EVERY) {
         s_since_readback = 0;
         if (!config_matches()) {
             const esp_err_t err = configure();
-            bus_close();
             s_config_lost++;
             s_reads_failed++;
             ESP_LOGE(TAG, "the sensor lost its configuration (power dip?): configured again (%s); this reading fails"
@@ -406,7 +416,6 @@ bool hdc2080_read(siot_sensor_env_t *out)
     }
     uint8_t d[4];
     const esp_err_t err = reg_read(REG_DATA, d, sizeof(d));
-    bus_close();
     if (err != ESP_OK) {
         s_reads_failed++;
         ESP_LOGW(TAG, "read failed: %s (%s); %lu failed / %lu good since boot", esp_err_to_name(err),
@@ -441,9 +450,7 @@ esp_err_t hdc2080_arm(uint8_t th_code)
 {
     if (!s_found) return ESP_ERR_INVALID_STATE;
     if (th_code == s_th_code) return ESP_OK;
-    bus_open();
     const esp_err_t err = reg_write(REG_TH, th_code);
-    bus_close();
     if (err == ESP_OK) s_th_code = th_code;
     return err;
 }
@@ -452,9 +459,7 @@ uint8_t hdc2080_int_status(void)
 {
     if (!s_found) return 0;
     uint8_t status = 0;
-    bus_open();
     const esp_err_t err = reg_read(REG_INT_STATUS, &status, 1);
-    bus_close();
     return err == ESP_OK ? status : 0;
 }
 
