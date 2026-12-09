@@ -19,7 +19,7 @@
  * every reading fail. The start waits until the sensor answers, not a fixed
  * time. A deep sleep resets the pin: the shifter is closed while a unit sleeps.
  *
- * CONFIG_SIOT_SENSOR_BUS_DIAG (bench, `build.sh node --sensor-1v8`): a numbered
+ * CONFIG_SIOT_SENSOR_BUS_DIAG (bench, set by hand; no build turns it on): a numbered
  * check of the bus at every start ("DIAG n/6" lines) and one line per reading,
  * for the first 1.8 V boards. It adds 300 ms to the start (the enable is held
  * low first, to time its rise from rest).

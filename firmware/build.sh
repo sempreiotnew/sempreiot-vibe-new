@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # firmware/build.sh — build one image in a named variant directory.
 #
-#   firmware/build.sh <board|node|leaf|host> [--flash 4mb|8mb | --module n8r8|n4] [--bench] [--deaf] [--mock 1|2|3] [--sensor-1v8] [-- <extra idf.py args>]
+#   firmware/build.sh <board|node|leaf|host> [--flash 4mb|8mb | --module n8r8|n4] [--bench] [--deaf] [--mock 1|2|3] [-- <extra idf.py args>]
 #
 #   Modules (supplier recommendation, 2026-09-25; table in tools/build_summary.py):
 #     8mb = ESP32-S3-WROOM-1-N8R8  8 MB flash + 8 MB PSRAM  -> the board (product)
@@ -24,11 +24,6 @@
 #                    rate-of-rise alarm), 3 = 100 % humidity (sensor molhado); each starts
 #                    180 s after boot. Flash it with
 #                    BUILD_DIR=firmware/apps/node/build-mock<N> tools/flash.sh node <port>
-#   --sensor-1v8     node only, BENCH ONLY: a node for the detector PCB with the HDC2080 at
-#                    1.8 V behind the level shifter (sdkconfig.1v8, before-production item 16):
-#                    supply 1800 mV, a bus check at every start ("DIAG n/6") and one log line
-#                    per reading. Flash it with
-#                    BUILD_DIR=build-1v8 tools/flash.sh node <port> --model SIOT-SMOKE-AC-01
 #
 # Each variant builds in its own directory, so switching is just another call:
 #   apps/board/build            8 MB, product           (idf.py's default dir)
@@ -36,7 +31,6 @@
 #   apps/board/build-4mb-bench  4 MB + console (tablet link moves to native USB)
 #   apps/board/build-8mb-bench  8 MB + console (tablet link moves to native USB)
 #   apps/node/build-deaf        bench only: a node deaf to the central
-#   apps/node/build-1v8         bench only: HDC2080 at 1.8 V + bus check
 #   apps/leaf/build             4 MB, battery detector (no Mesh-Lite)
 # tools/flash.sh takes the same flags and flashes from the matching directory.
 #
@@ -49,14 +43,13 @@ usage() { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 APP="${1:-}"; shift || true
 case "$APP" in board|node|leaf|host) ;; *) usage ;; esac
-FLASH=8mb; BENCH=0; DEAF=0; MOCK=0; S1V8=0; EXTRA=()
+FLASH=8mb; BENCH=0; DEAF=0; MOCK=0; EXTRA=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --flash) FLASH="${2:-}"; shift 2 ;;
         --module) case "${2:-}" in n8r8|N8R8) FLASH=8mb ;; n4|N4) FLASH=4mb ;; *) usage ;; esac; shift 2 ;;
         --bench) BENCH=1; shift ;;
         --deaf) DEAF=1; shift ;;
-        --sensor-1v8) S1V8=1; shift ;;
         --mock) MOCK="${2:-}"; case "$MOCK" in 1|2|3) ;; *) usage ;; esac; shift 2 ;;
         --) shift; EXTRA=("$@"); break ;;
         *) usage ;;
@@ -109,14 +102,6 @@ if [[ "$MOCK" != 0 ]]; then
     "${IDF_PY[@]}" -B "build-mock$MOCK" -DSDKCONFIG="build-mock$MOCK/sdkconfig" \
         -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.mock$MOCK" build ${EXTRA[@]+"${EXTRA[@]}"}
     python3 "$FW_DIR/tools/build_summary.py" "build-mock$MOCK" "apps/node → build-mock$MOCK"
-    exit 0
-fi
-if [[ "$S1V8" == 1 ]]; then
-    [[ "$APP" == "node" ]] || usage
-    echo "==> apps/node → build-1v8 (sdkconfig.defaults;sdkconfig.1v8) — BENCH ONLY: HDC2080 at 1.8 V + bus check"
-    "${IDF_PY[@]}" -B build-1v8 -DSDKCONFIG="build-1v8/sdkconfig" \
-        -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.1v8" build ${EXTRA[@]+"${EXTRA[@]}"}
-    python3 "$FW_DIR/tools/build_summary.py" build-1v8 "apps/node → build-1v8"
     exit 0
 fi
 DIR="$(variant_dir "$APP" "$FLASH" "$BENCH")"

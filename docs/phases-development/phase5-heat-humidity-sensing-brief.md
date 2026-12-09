@@ -122,9 +122,9 @@ temperature reading while on. **Not used in this phase** (§12).
 2. **Everything is in Celsius**, on the unit, on the wire and on screen.
 3. **Humidity above 99.7 % is a TROUBLE, not an ALARM**, with its own event code, consecutive
    readings and a lower release figure.
-4. **The final product runs the sensor at 1.8 V behind the level shifter; the development unit runs
-   it at 3.3 V.** Development and bench happen at 3.3 V, with the firmware behaving as on the final
-   product (§9).
+4. **Every unit runs the sensor at 1.8 V behind the level shifter** (decided 2026-12-09, after the
+   first 1.8 V board worked on the bench). Until then development happened at 3.3 V; every build now
+   takes the supply as 1800 mV (§9).
 5. **The I2C wires go through a level shifter on the final board** (the PCA9306 enabled by GPIO 38,
    as `docs/spec/definition-detector.md` shows). Whether the *interrupt* wire is also level-shifted
    is still H2.
@@ -381,7 +381,7 @@ the rules, the history and the sleep logic never see the voltage.
 
 | | 3.3 V development unit | 1.8 V final product | How it is handled |
 |---|---|---|---|
-| Temperature correction | −0.12 °C | none | one build setting (supply in mV) |
+| Temperature correction | −0.12 °C | none | one build setting (supply in mV), **1800 in every build since 2026-12-09**: a sensor still fed 3.3 V reads 0.12 °C high |
 | Level shifter (GPIO 38) | absent | must be open while talking to the sensor | the driver **always** opens it at start, waits until the sensor answers and keeps it open while the unit is awake; a deep sleep resets the pin, so it is closed during sleep. Not closed between two exchanges: the enable of the first 1.8 V board needs more than 50 ms to rise (bench, 2026-12-09) |
 | Interrupt wire to GPIO 4 | direct | depends on H1, H2 | hardware only |
 
@@ -394,13 +394,17 @@ Two ways to make the bench behave like the product:
    then makes the sensor stop answering, exactly as on the product. Check first that the sensor
    board accepts 1.8 V (the chip does; some breakouts carry their own regulator or 3.3 V pull-ups).
 
-**First detector PCB at 1.8 V (2026-12-03).** `firmware/build.sh node --sensor-1v8` builds the node
-for it: supply taken as 1800 mV, and a bus check at every start — `DIAG 1/6` … `6/6` in the log: the
-idle lines with the shifter closed and open, a probe with the shifter closed (the sensor must not
-answer), how long after the enable the sensor answers, timed from rest (the enable is first held low for 300 ms), a bus scan, the registers read
-back and the interrupt wire sampled 50 times — then one line per reading. The last step is the bench
-answer to H2: an idle wire that reads low or flickers is a 1.8 V high the ESP32 does not accept. Bench
-only (`docs/ota/before-production.md` item 16). Not yet run on the board.
+**First detector PCB at 1.8 V (2026-12-03 to 2026-12-09).** It was brought up with a bench build,
+`firmware/build.sh node --sensor-1v8`: supply taken as 1800 mV and a bus check at every start —
+`DIAG 1/6` … `6/6` in the log: the idle lines with the shifter closed and open, a probe with the
+shifter closed (the sensor must not answer), how long after the enable the sensor answers, timed from
+rest (the enable is first held low for 300 ms), a bus scan, the registers read back and the interrupt
+wire sampled 50 times — then one line per reading. The last step is the bench answer to H2: an idle
+wire that reads low or flickers is a 1.8 V high the ESP32 does not accept. Run on the board
+2026-12-09: the sensor answers, the registers read back and the interrupt wire idles as a clean high;
+the enable was found to rise slowly (see the level-shifter row above). **That flag is gone since
+2026-12-09:** 1800 mV is every build's value, and the bus check remains as a setting turned on by hand
+(`CONFIG_SIOT_SENSOR_BUS_DIAG`, bench only: `docs/ota/before-production.md` item 16).
 
 What stays for the first final board whatever is done now: the interrupt wire at 1.8 V on the shared
 net (H1, H2), and the temperature offset inside the real enclosure.

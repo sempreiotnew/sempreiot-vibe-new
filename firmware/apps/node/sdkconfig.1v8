@@ -1,8 +1,0 @@
-# BENCH ONLY (docs/ota/before-production.md item 16): a node for the detector PCB whose HDC2080
-# runs at 1.8 V behind the level shifter — the product's supply value, plus the bus check at every
-# start and one log line per reading.
-# firmware/build.sh node --sensor-1v8  ->  apps/node/build-1v8
-CONFIG_SIOT_FEATURE_SENSING=y
-CONFIG_SIOT_SENSOR_MOCK=n
-CONFIG_SIOT_SENSOR_SUPPLY_MV=1800
-CONFIG_SIOT_SENSOR_BUS_DIAG=y
