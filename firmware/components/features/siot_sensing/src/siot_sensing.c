@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 
+#include "siot_evbus.h"
 #include "siot_netcore.h"
 #include "siot_safr.h"
 #include "siot_sensing_limits.h"
@@ -261,6 +262,11 @@ static void sensing_task(void *arg)
         s_fault_flags = (uint8_t)((siot_sensing_rules_fault(&s_rules) ? SAFR_FLT_TEMP_SENSOR : 0) |
                                   (siot_sensing_rules_wet(&s_rules) ? SAFR_FLT_SENSOR_WET : 0));
         if (acts) act(acts, &e);
+#if !CONFIG_SIOT_SENSOR_MOCK
+        /* LED language: the sensor is measuring (siot_ui_led fades magenta, at
+         * its own pace). Network or not; never for the mock's invented values. */
+        if (e.ok) siot_evbus_post(SIOT_EVT_SENSOR_READING, NULL, 0);
+#endif
 
         /* The user's limits (§15.5): never while the sensor is in fault or the unit in alarm. */
         limits_apply_pending(&e);

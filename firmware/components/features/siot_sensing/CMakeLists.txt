@@ -16,7 +16,7 @@ set(srcs "src/sensing_rules.c")
 set(priv "")
 if(NOT "${IDF_TARGET}" STREQUAL "linux")
     list(APPEND srcs "src/siot_sensing.c")
-    set(priv esp_timer esp_driver_gpio nvs_flash siot_sensor siot_netcore siot_safr siot_board_def siot_sensing_limits)
+    set(priv esp_timer esp_driver_gpio nvs_flash siot_evbus siot_sensor siot_netcore siot_safr siot_board_def siot_sensing_limits)
 endif()
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS "include"

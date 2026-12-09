@@ -25,6 +25,8 @@ static const char *TAG = "siot_ui_led";
 #define BREATHE_PERIOD_TICKS   60   /* 3 s up and down */
 #define BREATHE_MAX_DUTY       64   /* ≤ 25 %: visible, not glaring, negligible current */
 
+#define FADE_PERIOD_TICKS      (SIOT_LED_READING_MS / LED_TICK_MS) /* one fade = the whole pulse */
+
 typedef struct { siot_led_pattern_t pattern; uint32_t ticks; } pulse_t;
 
 /* Everything below is shared between the esp_timer task (tick) and the
@@ -61,6 +63,16 @@ static uint8_t breathe_duty(uint32_t phase)
     return (uint8_t)(up * BREATHE_MAX_DUTY / half);
 }
 
+/* Triangle wave to full brightness over FADE_PERIOD_TICKS, never fully dark:
+ * 1/10 … 10/10, 10/10 … 1/10 of the maximum. A pulse starts at phase 0. */
+static uint8_t fade_duty(uint32_t phase)
+{
+    const uint32_t t = phase % FADE_PERIOD_TICKS;
+    const uint32_t half = FADE_PERIOD_TICKS / 2;
+    const uint32_t up = t < half ? t + 1 : FADE_PERIOD_TICKS - t;
+    return (uint8_t)(up * SIOT_HAL_PWM_DUTY_MAX / half);
+}
+
 static void pattern_to_rgb(siot_led_pattern_t p, uint32_t phase, bool *r, bool *g, bool *b, uint8_t *duty)
 {
     const bool on = ((phase / BLINK_HALF_TICKS) & 1) == 0;
@@ -83,6 +95,7 @@ static void pattern_to_rgb(siot_led_pattern_t p, uint32_t phase, bool *r, bool *
     case SIOT_LED_CYAN_SOLID:      *g = true; *b = true; break;
     case SIOT_LED_YELLOW_SOLID:    *r = true; *g = true; break;
     case SIOT_LED_WHITE_BREATHE:   *r = *g = *b = true; *duty = breathe_duty(phase); break;
+    case SIOT_LED_MAGENTA_FADE:    *r = *b = true; *duty = fade_duty(phase); break;
     case SIOT_LED_OFF:
     default: break;
     }
@@ -293,6 +306,14 @@ static void on_event(siot_evt_id_t id, const void *data, void *ctx)
     case SIOT_EVT_ACK_RECEIVED: /* the tablet confirmed a frame this unit sent */
         siot_ui_led_pulse(SIOT_LED_CYAN_SOLID, SIOT_LED_MSG_MS, false);
         break;
+    case SIOT_EVT_SENSOR_READING: { /* a good reading, once per second: one fade every SIOT_LED_READING_EVERY_MS */
+        static int64_t s_last_fade_ms = -SIOT_LED_READING_EVERY_MS;
+        const int64_t now_ms = esp_timer_get_time() / 1000;
+        if (now_ms - s_last_fade_ms < SIOT_LED_READING_EVERY_MS) break;
+        s_last_fade_ms = now_ms;
+        siot_ui_led_pulse(SIOT_LED_MAGENTA_FADE, SIOT_LED_READING_MS, false);
+        break;
+    }
     case SIOT_EVT_SURVEY_HEARD: /* passive unit: colour of the probe it heard */
         siot_ui_led_set(rssi_pattern(((const siot_evt_rssi_t *)data)->rssi), SIOT_LED_SURVEY_HEARD_MS);
         break;

@@ -39,7 +39,7 @@
 # space, the app image vs. its OTA slot, unassigned flash, and static RAM.
 set -euo pipefail
 
-usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 APP="${1:-}"; shift || true
 case "$APP" in board|node|leaf|host) ;; *) usage ;; esac

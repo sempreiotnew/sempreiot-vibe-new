@@ -71,7 +71,10 @@ import 'topology_provider.dart';
 /// setup, and the white "finding the network" of an offline unit (offline
 /// keeps the app's red look). The one place that knows a unit is in setup
 /// is the provisioning wizard, on its network: it draws the white blink and
-/// the white breathe itself (`ledSetupLook`, `SetupDevicePreview`). Pulses reach the screen after the frame's trip
+/// the white breathe itself (`ledSetupLook`, `SetupDevicePreview`). Not shown
+/// either: the magenta fade of 1 s every 15 s, "the sensor is measuring"
+/// (firmware `SIOT_EVT_SENSOR_READING`, 2026-12-07) — the unit does it by
+/// its own clock, network or not, and no frame says when. Pulses reach the screen after the frame's trip
 /// through the mesh and the USB — same order and duration, a little late.
 ///
 /// On a user's phone viewing a central (central mirror,

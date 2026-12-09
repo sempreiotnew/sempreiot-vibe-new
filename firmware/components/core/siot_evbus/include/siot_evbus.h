@@ -62,6 +62,7 @@ typedef enum {
     SIOT_EVT_SURVEY_ANSWER,     /* siot_evt_rssi_t         emitter: one unit answered, link RSSI */
     SIOT_EVT_SURVEY_START,      /* -                       emitter: window open, TEST locked, LED dark */
     SIOT_EVT_SOUNDER,           /* siot_evt_sounder_t      siot_siren: what the sounder plays changed */
+    SIOT_EVT_SENSOR_READING,    /* -                       siot_sensing: the temperature / humidity sensor gave a good reading (one per second) */
     SIOT_EVT_MAX
 } siot_evt_id_t;
 

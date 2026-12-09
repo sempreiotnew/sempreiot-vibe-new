@@ -64,7 +64,8 @@ exactly** on screen. Source of truth: `firmware/components/ui/siot_ui_led` (`sio
    network · blue = a frame this unit sent (100 ms background, 500 ms message) · **cyan = the
    central confirmed this unit's frame (the ONLY "confirmed" colour — never green; on a battery unit's
    60 s wake the cyan is its parent saying it has a path to the central, protocol §12.8, 2026-11-25)** · green flash =
-   root node · magenta flash = board · red = alarm (blinking 500 ms on / 500 ms off while the unit is in alarm; fast, 200 ms on / 200 ms off, while its own sounder is ringing — protocol §14.13, 2026-12-08) / fault / nothing came back · green / yellow / red
+   root node · magenta flash = board · **magenta fade 1 s = this unit's temperature / humidity sensor is measuring** (once every 15 s while the
+   HDC2080 answers, with or without a network, 2026-12-07; a fade, never the board's flash; not mirrored on the tablet) · red = alarm (blinking 500 ms on / 500 ms off while the unit is in alarm; fast, 200 ms on / 200 ms off, while its own sounder is ringing — protocol §14.13, 2026-12-08) / fault / nothing came back · green / yellow / red
    blinks = link quality in a survey · blue blink = IDENTIFY. Do not give a device its own colour
    for something another device already signals.
 2. **Go through `siot_ui_led`.** Post the bus event (`SIOT_EVT_ACK_RECEIVED`, `SIOT_EVT_SAFR_TX`,

@@ -47,12 +47,28 @@ menu "SempreIoT sensors (siot_sensor)"
     config SIOT_SENSOR_SUPPLY_MV
         int "HDC2080 supply voltage, millivolts"
         depends on !SIOT_SENSOR_MOCK
-        default 3300
+        default 1800
         range 1620 3600
         help
             Used only for the datasheet's supply correction of the
-            temperature (0.08 C per volt above 1.8 V). The development unit
-            feeds the sensor 3.3 V; THE FINAL PRODUCT IS 1800
-            (docs/ota/before-production.md).
+            temperature (0.08 C per volt above 1.8 V). Every unit feeds the
+            sensor 1.8 V behind the level shifter (decided 2026-12-09). A
+            sensor fed 3.3 V on an old development unit reads 0.12 C high
+            with this value.
+
+    config SIOT_SENSOR_BUS_DIAG
+        bool "HDC2080 bus check at every start + one log line per reading (BENCH ONLY)"
+        depends on !SIOT_SENSOR_MOCK
+        default n
+        help
+            For the first boards with the sensor at 1.8 V behind the level
+            shifter: at every start the driver checks the idle lines with the
+            shifter closed and open, probes the sensor with the shifter closed
+            (it must not answer), finds how long after the enable it answers,
+            scans the bus, reads the configuration back and samples the
+            interrupt wire ("DIAG n/6" lines); then one line per reading.
+            The enable is held low for 300 ms first, so that its rise is timed
+            from rest: this build starts 300 ms later. No build turns it on: set it by hand
+            (menuconfig) for a bench unit; never in a product image (docs/ota/before-production.md item 16).
 
 endmenu

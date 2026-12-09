@@ -43,6 +43,19 @@
  * blues 2 s apart. Ticks fold into a running tick; IDENTIFY suppresses
  * traffic pulses while it runs. The role colour is off during a pulse.
  *
+ * Sensor measuring (decided 2026-12-07) — SIOT_EVT_SENSOR_READING, posted by
+ * siot_sensing for every good reading of the HDC2080 (one per second), with
+ * or without a network:
+ *
+ *   sensor measuring       magenta fade 1 s   dark → full → dark, once every
+ *                                             SIOT_LED_READING_EVERY_MS (15 s),
+ *                                             the first right after the first
+ *                                             good reading
+ *
+ * No fade = the sensor does not answer (or the unit has none; the mock never
+ * fades). It queues like a traffic pulse and never reaches the tablet: no
+ * frame says it. Not the board's magenta, a 250 ms flash every 5 s.
+ *
  * siot_ui_led_set() remains for tests and the console `led` command.
  */
 #pragma once
@@ -73,6 +86,7 @@ typedef enum {
     SIOT_LED_WHITE_BREATHE,   /* configured, finding the network: slow dim fade, never a blink */
     SIOT_LED_RED_ALARM_BLINK, /* in alarm: 500 ms on / 500 ms off until RESET */
     SIOT_LED_RED_SOUND_BLINK, /* its sounder is ringing now: SIOT_LED_SOUND_MS on / off (v3.21) */
+    SIOT_LED_MAGENTA_FADE,    /* pulse: the sensor is measuring — dark → full → dark over SIOT_LED_READING_MS */
 } siot_led_pattern_t;
 
 #define SIOT_LED_SURVEY_HEARD_MS  1000  /* passive unit: solid colour of the probe it heard */
@@ -84,6 +98,8 @@ typedef enum {
 #define SIOT_LED_SOUND_MS           200  /* the sounder rings: red 200 ms on / 200 ms off (2.5 Hz, under 3 Hz) */
 #define SIOT_LED_MSG_MS             500  /* EVENT / ACK / COMMAND / TIME_SYNC */
 #define SIOT_LED_IDENTIFY_DEFAULT_S 3
+#define SIOT_LED_READING_MS        1000  /* one magenta fade: the sensor is measuring */
+#define SIOT_LED_READING_EVERY_MS 15000  /* at most one fade per this long, while good readings keep coming */
 #define SIOT_LED_PULSE_QUEUE        8
 
 /* Pins from siot_board_def (select it first), LEDC via siot_hal_pwm, 50 ms
