@@ -20,6 +20,7 @@ import 'package:sempreiot_central_app/features/central/application/safr_traffic_
 import 'package:sempreiot_central_app/features/central/application/sensor_limits_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/topology_provider.dart';
 import 'package:sempreiot_central_app/features/central/domain/limits/sensor_limits.dart';
+import 'package:sempreiot_central_app/features/central/domain/readings/reading_status.dart';
 import 'package:sempreiot_central_app/features/central/domain/readings/temp_reading.dart';
 import 'package:sempreiot_central_app/features/central/domain/safr/safr_encoder.dart';
 import 'package:sempreiot_central_app/features/central/domain/safr/safr_v2_frame.dart';
@@ -27,9 +28,11 @@ import 'package:sempreiot_central_app/features/central/domain/safr/safr_v2_paylo
 import 'package:sempreiot_central_app/features/central/presentation/screens/device_readings_screen.dart';
 import 'package:sempreiot_central_app/features/central/presentation/screens/device_settings_screen.dart';
 import 'package:sempreiot_central_app/features/central/presentation/screens/devices_screen.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/device_limit_aura.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/device_menu.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/device_state_tile.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/device_temp_widgets.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/reading_status_icon.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/state_devices.dart';
 
 import '../safr/safr_v316_heat_humidity_test.dart' show event, heartbeat;
@@ -382,6 +385,7 @@ void main() {
     bool wet = false,
     bool leaf = false,
     String? name,
+    int limits = 0,
   }) =>
       TopologyNode(
         mac: mac,
@@ -402,6 +406,7 @@ void main() {
         alarmCode: alarmCode,
         alarmTempTenths: alarmTemp,
         sensorWet: wet,
+        limitWarnings: limits,
       );
 
   group('the pill', () {
@@ -529,6 +534,17 @@ void main() {
       expect(other.readingAt, isNull);
       expect(other.tempRising, isFalse);
       expect(other.sensorWet, isFalse);
+      expect(other.limitWarnings, 0);
+      // The limits a unit says are crossed reach the phone.
+      final warned = decodeMirrorState(
+          encodeMirrorState(seq: 2, at: at, link: 'connected', nodes: [
+        node(unit,
+            temp: 312,
+            humidity: 18,
+            limits: safrLimitWarnTempHigh | safrLimitWarnHumLow),
+      ]))!;
+      expect(warned.nodes.single.limitWarnings,
+          safrLimitWarnTempHigh | safrLimitWarnHumLow);
       // A unit marked by the viewer keeps all of it.
       expect(asSuggestedRoot(u).tempTenths, 580);
       expect(asSuggestedRoot(u).sensorWet, isTrue);
@@ -541,6 +557,10 @@ void main() {
       expect(sig(node(unit, temp: 251, humidity: 49)), base);
       expect(sig(node(unit, temp: 245, rising: true)), isNot(base));
       expect(sig(node(unit, temp: 245, wet: true)), isNot(base));
+      expect(
+          sig(node(unit,
+              temp: 245, humidity: 50, limits: safrLimitWarnTempHigh)),
+          isNot(base));
     });
 
     test('the alarm message says why; a wet sensor is a trouble', () {
@@ -880,21 +900,7 @@ void main() {
       });
     }
 
-    test('the thermometer takes the colour of the reading', () {
-      expect(readingsGaugeColor(273), AppColors.success);
-      expect(readingsGaugeColor(300), AppColors.warning);
-      expect(readingsGaugeColor(499), AppColors.warning);
-      expect(readingsGaugeColor(500), AppColors.error);
-    });
-
-    test('the drop fills with the humidity', () {
-      expect(humidityDropFill(null), 0);
-      expect(humidityDropFill(0), 0);
-      expect(humidityDropFill(59), closeTo(0.59, 1e-9));
-      expect(humidityDropFill(100), 1);
-    });
-
-    testWidgets('the thermometer beside the temperature, a blue drop',
+    testWidgets('normal: a green thermometer half full, a blue drop',
         (tester) async {
       await pump(
           tester,
@@ -904,16 +910,102 @@ void main() {
       await tester.tap(find.text('abrir'));
       await tester.pumpAndSettle();
       final thermo = find.byKey(const ValueKey('device-menu-thermometer'));
-      expect(tester.widget<Icon>(thermo).color, AppColors.success);
+      final t0 = tester.widget<ReadingStatusIcon>(thermo);
+      expect(t0.kind, ReadingKind.temperature);
+      expect(t0.level, ReadingLevel.ok);
+      expect(t0.muted, isFalse);
+      expect(t0.alarm, isFalse);
       // left of the number, on its line
       final t = tester.getRect(thermo),
           v = tester.getRect(find.text('27,3 °C'));
       expect(t.right, lessThanOrEqualTo(v.left));
       expect((t.center.dy - v.center.dy).abs(), lessThan(4));
-      final drop = find.byKey(const ValueKey('device-menu-humidity-drop'));
-      final icons = tester.widgetList<Icon>(
-          find.descendant(of: drop, matching: find.byType(Icon)));
-      expect(icons.map((i) => i.color).toSet(), {AppColors.info});
+      final drop = tester.widget<ReadingStatusIcon>(
+          find.byKey(const ValueKey('device-menu-humidity-drop')));
+      expect(drop.kind, ReadingKind.humidity);
+      expect(drop.level, ReadingLevel.ok);
+      // The labels under the unit, across the card.
+      expect(find.text('Temperatura normal'), findsOneWidget);
+      expect(find.text('Umidade normal'), findsOneWidget);
+      final ctx = tester.element(thermo);
+      expect(readingLevelColor(ctx, ReadingKind.temperature, ReadingLevel.ok),
+          AppColors.success);
+      expect(readingLevelColor(ctx, ReadingKind.humidity, ReadingLevel.ok),
+          AppColors.info);
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final s in sizes.entries) {
+      testWidgets(
+          'a limit crossed: label, icon and number say it, the unit '
+          'breathes its aura, and the card has no chart — ${s.key}',
+          (tester) async {
+        final now = DateTime.now().toUtc();
+        await pump(
+          tester,
+          s.value,
+          [
+            node(unit,
+                temp: 312,
+                humidity: 18,
+                readingAt: at,
+                name: 'Hall',
+                limits: safrLimitWarnTempHigh | safrLimitWarnHumLow),
+          ],
+          opener(),
+          chart: [
+            TempPoint(
+                at: now.subtract(const Duration(minutes: 5)),
+                tenths: 290,
+                humidityPct: 25),
+            TempPoint(
+                at: now.subtract(const Duration(minutes: 1)),
+                tenths: 312,
+                humidityPct: 18),
+          ],
+        );
+        await tester.tap(find.text('abrir'));
+        // The aura of a crossed limit breathes again and again: never settle.
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(find.text('Temperatura alta'), findsOneWidget);
+        expect(find.text('Umidade baixa'), findsOneWidget);
+        final thermo = find.byKey(const ValueKey('device-menu-thermometer'));
+        expect(
+            tester.widget<ReadingStatusIcon>(thermo).level, ReadingLevel.high);
+        expect(
+            tester
+                .widget<ReadingStatusIcon>(
+                    find.byKey(const ValueKey('device-menu-humidity-drop')))
+                .level,
+            ReadingLevel.low);
+        // orange above the maximum, yellow below the minimum — never red
+        final ctx = tester.element(thermo);
+        expect(tester.widget<Text>(find.text('31,2 °C')).style!.color,
+            readingHighColor);
+        expect(tester.widget<Text>(find.text('18 %')).style!.color,
+            readingLevelColor(ctx, ReadingKind.humidity, ReadingLevel.low));
+        // The unit's picture on the card breathes its aura; the chart is
+        // not on the card (2026-12-10): the tile opens it.
+        expect(find.byKey(DeviceLimitAura.auraKey), findsOneWidget);
+        expect(find.byType(TempChart), findsNothing);
+        expect(tester.takeException(), isNull);
+        // Close it: nothing keeps ticking.
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    testWidgets('a phone: the same labels', (tester) async {
+      await pump(
+          tester,
+          sizes['phone portrait']!,
+          [node(unit, temp: 273, humidity: 59, readingAt: at, name: 'Hall')],
+          opener(),
+          viewedCentral: 'central-1');
+      await tester.tap(find.text('abrir'));
+      await tester.pumpAndSettle();
+      expect(find.text('Temperatura normal'), findsOneWidget);
+      expect(find.text('Umidade normal'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -974,6 +1066,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('ENDEREÇAMENTO'), findsOneWidget);
       expect(find.text('TEMPERATURA E UMIDADE'), findsNothing);
+      // no sensor: no label, no aura, nothing
+      expect(find.byType(ReadingStatusLabel), findsNothing);
+      expect(find.byKey(DeviceLimitAura.auraKey), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

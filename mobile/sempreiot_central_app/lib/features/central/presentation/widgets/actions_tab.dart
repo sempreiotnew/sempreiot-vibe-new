@@ -12,6 +12,7 @@ import '../../application/rules_view_provider.dart';
 import '../../domain/rules/cause_rules.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import 'rule_widgets.dart';
+import 'table_send_sheet.dart';
 
 /// "Ações" (phase 4 brief §9.3, §9.4; protocol §14.11): the two actions of
 /// the system, locked, and the user's own — a name for something a siren
@@ -94,11 +95,29 @@ class _ActionsTabState extends ConsumerState<ActionsTab>
     final role = await editorRole(_what);
     if (role == null || !mounted) return;
     setState(() => _busy = true);
-    final r = await ref.read(actionSaveProvider.notifier).save(action, role);
+    final confirmed = await showTableSendSheet(
+      context,
+      title: 'Enviando a ação',
+      note: _sheetNote,
+      icon: Icons.campaign_outlined,
+      saves: actionSaveProvider,
+      items: [
+        TableSendItem(
+          id: action.id,
+          title: action.name,
+          send: () => ref.read(actionSaveProvider.notifier).save(action, role),
+        ),
+      ],
+    );
     if (!mounted) return;
     setState(() => _busy = false);
-    failureNotice(r, words: tableRefusalWords);
+    if (confirmed) {
+      notice('Ação confirmada pela Central.', AppNoticeKind.success);
+    }
   }
+
+  static const _sheetNote =
+      'As ações ficam guardadas na Central. Nada é enviado aos dispositivos.';
 
   Future<void> _delete(ActionRow row) async {
     if (row.stored == null) {
@@ -109,14 +128,33 @@ class _ActionsTabState extends ConsumerState<ActionsTab>
     final role = await editorRole(_what);
     if (role == null || !mounted) return;
     setState(() => _busy = true);
-    final r = await ref.read(actionSaveProvider.notifier).remove(row.id, role);
+    final gone = await showTableSendSheet(
+      context,
+      title: 'Apagando a ação',
+      note: _sheetNote,
+      icon: Icons.campaign_outlined,
+      saves: actionSaveProvider,
+      items: [
+        TableSendItem(
+          id: row.id,
+          title: row.spec.name,
+          deleting: true,
+          send: () async {
+            final r = await ref
+                .read(actionSaveProvider.notifier)
+                .remove(row.id, role);
+            if (r.ok && mounted) {
+              _dropDraft(row.id);
+              setState(() => _editing = false);
+            }
+            return r;
+          },
+        ),
+      ],
+    );
     if (!mounted) return;
-    setState(() {
-      _busy = false;
-      if (r.ok) _editing = false;
-    });
-    if (r.ok) _dropDraft(row.id);
-    failureNotice(r, words: tableRefusalWords);
+    setState(() => _busy = false);
+    if (gone) notice('Ação apagada da Central.', AppNoticeKind.success);
   }
 
   /// "Testar sem som": every siren of the installation blinks (IDENTIFY);

@@ -125,9 +125,6 @@ class RuleRow {
   /// Something typed that the Central does not hold.
   bool get dirty => stored != rule;
 
-  /// Not (yet) exactly this on the Central: dashed on the Matriz.
-  bool get unconfirmed => dirty || (status?.pending ?? false);
-
   /// "Regra 3 · Incêndio · Zona A".
   String get oneLine => ruleOneLine(number, rule, where);
 }
@@ -176,6 +173,7 @@ final ruleRowsProvider = Provider.autoDispose<List<RuleRow>>((ref) {
             draft: drafts[id],
             save: saves[id],
             off: stored != null && !stored.enabled,
+            tableAt: table.at,
           ),
           faults: ruleFaults(rule,
               units: units, zoneIds: zoneIds, actions: actions),
@@ -271,7 +269,10 @@ final actionRowsProvider = Provider.autoDispose<List<ActionRow>>((ref) {
           user: user,
           stored: stored,
           status: tableSyncStatus<SafrAction>(
-              held: stored, draft: drafts[id], save: saves[id]),
+              held: stored,
+              draft: drafts[id],
+              save: saves[id],
+              tableAt: table.at),
           usedBy: usedBy(id),
           usedOnCentral: onCentral(id),
           dryRun: run(id),

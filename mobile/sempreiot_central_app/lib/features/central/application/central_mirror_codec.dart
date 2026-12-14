@@ -427,6 +427,9 @@ Map<String, dynamic> _unitToJson(TopologyNode n, {bool volatile = true}) => {
       if (n.alarmCode != null) 'alarmCode': n.alarmCode!.wire,
       if (n.alarmTempTenths != null) 'alarmTemp': n.alarmTempTenths,
       if (n.sensorWet) 'wet': true,
+      // The user's limits it says are crossed (2026-12-09): what a phone
+      // draws its readings' status from. Absent = none, or an older central.
+      if (n.limitWarnings != 0) 'lim': n.limitWarnings,
     };
 
 String encodeMirrorState({
@@ -523,6 +526,7 @@ TopologyNode? _unitFromJson(Object? raw, DateTime fallbackSeen) {
         : null,
     alarmTempTenths: (raw['alarmTemp'] as num?)?.toInt(),
     sensorWet: raw['wet'] == true,
+    limitWarnings: (raw['lim'] as num?)?.toInt() ?? 0,
   );
 }
 

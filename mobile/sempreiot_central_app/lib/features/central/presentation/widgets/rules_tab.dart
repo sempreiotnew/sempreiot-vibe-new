@@ -11,21 +11,24 @@ import '../../application/topology_provider.dart';
 import '../../domain/rules/cause_rules.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import 'rule_editor.dart';
+import 'rule_flow.dart';
 import 'rule_views.dart';
 import 'rule_widgets.dart';
+import 'table_send_sheet.dart';
 
-/// The three ways to look at the rules.
+/// The ways to look at the rules.
 enum RulesView {
   frases('Frases'),
-  matriz('Matriz'),
-  mapa('Mapa');
+  mapa('Mapa'),
+  fluxo('Fluxo de Regras');
 
   const RulesView(this.label);
   final String label;
 }
 
 /// "O que acontece" (phase 4 brief §9.4, §9.13; protocol §14.3–§14.7): the
-/// Central's rules as sentences, as a matrix and as a map, with the editor
+/// Central's rules as sentences, as a matrix, as a map and as a flow (who
+/// triggers → the rule → the action → who acts), with the editor
 /// beside them (in their place on a narrow screen). What is shown as
 /// confirmed is the Central's own table, never what was typed; a rule typed
 /// here is amber until its table comes back. Changing asks for the PIN
@@ -51,12 +54,12 @@ class RulesTab extends ConsumerStatefulWidget {
   static const keySaveAll = ValueKey('rules-save-all');
   static const keyBack = ValueKey('rules-back');
   static const keyUnknown = ValueKey('rules-unknown');
-  static const keyFloor = ValueKey('rules-floor');
   static ValueKey<String> viewKey(RulesView v) =>
       ValueKey('rules-view-${v.name}');
 
   /// The editor sits beside the list from this width; it takes the list's
-  /// place under it.
+  /// place under it. "Fluxo de Regras" has no editor beside it at any
+  /// width: the canvas takes the whole tab.
   static const twoPaneWidth = 1000.0;
 
   @override
@@ -101,6 +104,22 @@ class _RulesTabState extends ConsumerState<RulesTab>
     setState(() => _editing = true);
   }
 
+  /// A rule tapped on "Fluxo de Regras" opens where rules are edited:
+  /// Frases, with it picked.
+  void _openFromFlow(int id) {
+    _pick(id);
+    setState(() => _view = RulesView.frases);
+  }
+
+  /// The canvas alone on the whole screen; a rule tapped there comes back
+  /// as the route's result and opens here.
+  Future<void> _openFlowFullScreen() async {
+    final id = await Navigator.of(context).push<int>(
+      MaterialPageRoute(builder: (_) => const RuleFlowFullScreen()),
+    );
+    if (id != null && mounted) _openFromFlow(id);
+  }
+
   int get _room =>
       safrRuleCap -
       {...ref.read(ruleTableProvider).rules.map((r) => r.id), ..._drafts.keys}
@@ -134,15 +153,45 @@ class _RulesTabState extends ConsumerState<RulesTab>
     });
   }
 
-  Future<bool> _send(SafrRule rule) async {
+  static const _sheetNote =
+      'As regras ficam guardadas na Central, que as executa. Nada é enviado '
+      'aos dispositivos.';
+
+  /// Sends, and shows the sheet of the limits' saves: one check when the
+  /// Central took a rule, two when its table came back holding it. All
+  /// confirmed: the sheet closes and the notice says so. A failure is said
+  /// in the sheet, with "Tentar de novo".
+  Future<void> _sendRules(List<RuleRow> rows) async {
+    if (rows.isEmpty) return;
     final role = await editorRole(_what);
-    if (role == null || !mounted) return false;
+    if (role == null || !mounted) return;
     setState(() => _busy = true);
-    final r = await ref.read(ruleSaveProvider.notifier).save(rule, role);
-    if (!mounted) return false;
+    final one = rows.length == 1;
+    final allConfirmed = await showTableSendSheet(
+      context,
+      title: one ? 'Enviando a regra' : 'Enviando ${rows.length} regras',
+      note: _sheetNote,
+      saves: ruleSaveProvider,
+      items: [
+        for (final row in rows)
+          TableSendItem(
+            id: row.id,
+            title: row.oneLine,
+            send: () =>
+                ref.read(ruleSaveProvider.notifier).save(row.rule, role),
+          ),
+      ],
+    );
+    if (!mounted) return;
     setState(() => _busy = false);
-    failureNotice(r, words: tableRefusalWords);
-    return r.ok;
+    if (allConfirmed) {
+      notice(
+        one
+            ? 'Regra confirmada pela Central.'
+            : '${rows.length} regras confirmadas pela Central.',
+        AppNoticeKind.success,
+      );
+    }
   }
 
   Future<void> _save(RuleRow row) async {
@@ -151,15 +200,13 @@ class _RulesTabState extends ConsumerState<RulesTab>
       notice('Falta: $problem.', AppNoticeKind.warning);
       return;
     }
-    await _send(row.rule);
+    await _sendRules([row]);
   }
 
-  Future<void> _saveAll(List<RuleRow> rows) async {
-    for (final row in rows) {
-      if (!row.dirty || !row.rule.isValid) continue;
-      if (!await _send(row.rule) || !mounted) return;
-    }
-  }
+  Future<void> _saveAll(List<RuleRow> rows) => _sendRules([
+        for (final row in rows)
+          if (row.dirty && row.rule.isValid) row,
+      ]);
 
   /// The switch sends at once — the rule as the Central holds it, with
   /// only the switch changed; anything else typed here stays unsent.
@@ -188,14 +235,31 @@ class _RulesTabState extends ConsumerState<RulesTab>
     final role = await editorRole(_what);
     if (role == null || !mounted) return;
     setState(() => _busy = true);
-    final r = await ref.read(ruleSaveProvider.notifier).remove(row.id, role);
+    final gone = await showTableSendSheet(
+      context,
+      title: 'Apagando a regra',
+      note: _sheetNote,
+      saves: ruleSaveProvider,
+      items: [
+        TableSendItem(
+          id: row.id,
+          title: row.oneLine,
+          deleting: true,
+          send: () async {
+            final r =
+                await ref.read(ruleSaveProvider.notifier).remove(row.id, role);
+            if (r.ok && mounted) {
+              _dropDraft(row.id);
+              setState(() => _editing = false);
+            }
+            return r;
+          },
+        ),
+      ],
+    );
     if (!mounted) return;
-    setState(() {
-      _busy = false;
-      if (r.ok) _editing = false;
-    });
-    if (r.ok) _dropDraft(row.id);
-    failureNotice(r, words: tableRefusalWords);
+    setState(() => _busy = false);
+    if (gone) notice('Regra apagada da Central.', AppNoticeKind.success);
   }
 
   /// §14.7 dry run: the outputs the tablet resolved blink; nothing sounds.
@@ -248,9 +312,6 @@ class _RulesTabState extends ConsumerState<RulesTab>
 
     TopologyNode? nodeOf(String? mac) =>
         nodes.where((n) => n.mac == mac).firstOrNull;
-    String zoneOf(TopologyNode n) =>
-        zones.where((z) => z.id == n.zoneId).map((z) => z.name).firstOrNull ??
-        'Sem zona';
 
     final Widget view = switch (_view) {
       RulesView.frases => Column(
@@ -315,17 +376,6 @@ class _RulesTabState extends ConsumerState<RulesTab>
             ),
           ],
         ),
-      RulesView.matriz => RuleMatrix(
-          rows: rows,
-          outputs: [
-            for (final n in nodes)
-              if (n.hasSounder && !n.retired) n,
-          ],
-          zoneOf: zoneOf,
-          selectedId: sel?.id,
-          floorApplies: floorApplies,
-          onPick: _pick,
-        ),
       RulesView.mapa => RuleMap(
           rows: rows,
           nodes: nodes,
@@ -334,6 +384,30 @@ class _RulesTabState extends ConsumerState<RulesTab>
           selectedMac: _mapSel,
           floorApplies: floorApplies,
           onPick: (mac) => setState(() => _mapSel = mac),
+        ),
+      RulesView.fluxo => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            RuleFlowStats(
+              devices: nodes.where((n) => !n.retired).length,
+              zones: zones.length,
+              rules: rows.length,
+              rulesOn: rows.where((r) => r.rule.enabled).length,
+              alarms: nodes.where((n) => n.alarmLatched).length,
+            ),
+            const SizedBox(height: 12),
+            RuleFlowCanvas(
+              rows: rows,
+              nodes: nodes,
+              units: units,
+              zones: zones,
+              onPick: _openFromFlow,
+              onFullScreen: _openFlowFullScreen,
+              // Most of the screen, whatever its shape.
+              maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+            ),
+          ],
         ),
     };
 
@@ -396,27 +470,6 @@ class _RulesTabState extends ConsumerState<RulesTab>
           ),
           const SizedBox(height: 12),
         ],
-        RuleNote(
-          key: RulesTab.keyFloor,
-          icon: Icons.shield_outlined,
-          color: AppColors.info,
-          child: Text.rich(TextSpan(children: [
-            TextSpan(
-              text: 'Piso de segurança: ',
-              style: TextStyle(
-                  color: context.textPrimary, fontWeight: FontWeight.w600),
-            ),
-            const TextSpan(
-              text: 'sem nenhuma regra de incêndio ligada, a Central toca '
-                  'todas as sirenes em qualquer alarme de incêndio. Com '
-                  'regras de incêndio, são elas que escolhem quem toca — um '
-                  'alarme que nenhuma regra cobre não toca nada. Com a '
-                  'Central desligada, nada toca ainda: o próximo passo do '
-                  'firmware acrescenta isso. Tudo funciona sem internet.',
-            ),
-          ])),
-        ),
-        const SizedBox(height: 12),
         view,
         const SizedBox(height: 12),
         Wrap(
@@ -475,6 +528,13 @@ class _RulesTabState extends ConsumerState<RulesTab>
           );
 
     return LayoutBuilder(builder: (context, c) {
+      // "Fluxo de Regras" has the whole tab, at any width: no editor.
+      if (_view == RulesView.fluxo) {
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          child: list,
+        );
+      }
       if (c.maxWidth >= RulesTab.twoPaneWidth) {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -520,7 +580,7 @@ class _RulesTabState extends ConsumerState<RulesTab>
   }
 }
 
-/// Frases · Matriz · Mapa.
+/// Frases · Mapa · Fluxo de Regras.
 class _ViewSwitch extends StatelessWidget {
   const _ViewSwitch({required this.view, required this.onChanged});
 
@@ -574,6 +634,31 @@ class _ViewSwitch extends StatelessWidget {
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// "Fluxo de Regras" in full screen: the canvas and nothing else, over the
+/// same live rows as the tab. Its button leaves; a tap on a rule leaves
+/// with that rule, which the tab opens.
+class RuleFlowFullScreen extends ConsumerWidget {
+  const RuleFlowFullScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Scaffold(
+      backgroundColor: context.bgColor,
+      body: SafeArea(
+        child: RuleFlowCanvas(
+          fullScreen: true,
+          rows: ref.watch(ruleRowsProvider),
+          nodes: ref.watch(ruleNodesProvider),
+          units: ref.watch(ruleUnitsProvider),
+          zones: ref.watch(labelIndexProvider).of(SafrLabelKind.zone),
+          onPick: (id) => Navigator.of(context).pop(id),
+          onFullScreen: () => Navigator.of(context).pop(),
         ),
       ),
     );

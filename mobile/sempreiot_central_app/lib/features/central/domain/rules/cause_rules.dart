@@ -1,6 +1,7 @@
 import '../limits/sensor_limits.dart' show limitTempText;
 import '../readings/temp_reading.dart' show limitWarningWords;
 import '../safr/safr_v2_payloads.dart';
+import '../when_words.dart';
 
 // Rules and actions on the tablet (protocol §14.3–§14.12, v3.18; phase 4
 // brief §9.3, §9.4, §9.8, §9.10, §9.12, §9.13): the board's two tables as
@@ -34,7 +35,7 @@ class ActionSpec {
   /// "Evacuação · até o RESET".
   String get summary => '${soundName(mode)} · ${actionDurationName(durationS)}';
 
-  /// The short word of a Matriz cell.
+  /// The short word of a Mapa line.
   String get shortName => switch (id) {
         safrActionEvacuateId => 'Evacuação',
         safrActionAlertId => 'Alerta',
@@ -93,10 +94,14 @@ const ruleTimedChoices = [30, 60, 300, 900];
 
 /// The board's user actions as it last sent them. Never what was typed.
 class ActionTable {
-  const ActionTable({this.rev, this.actions = const []});
+  const ActionTable({this.rev, this.actions = const [], this.at});
   const ActionTable.unknown()
       : rev = null,
-        actions = const [];
+        actions = const [],
+        at = null;
+
+  /// When the Central last sent it; null = not known.
+  final DateTime? at;
 
   /// Null = the board never sent one (older firmware, or not asked yet).
   final int? rev;
@@ -191,10 +196,14 @@ int _utf8Len(String s) {
 
 /// The board's rule table as it last sent it. Never a rule as submitted.
 class RuleTable {
-  const RuleTable({this.rev, this.rules = const []});
+  const RuleTable({this.rev, this.rules = const [], this.at});
   const RuleTable.unknown()
       : rev = null,
-        rules = const [];
+        rules = const [],
+        at = null;
+
+  /// When the Central last sent it; null = not known.
+  final DateTime? at;
 
   /// Null = the board never sent one (older firmware, or not asked yet).
   final int? rev;
@@ -420,7 +429,7 @@ String ruleCauseLabel(SafrRule r) {
   return words.isEmpty ? 'Fora do limite' : words.join(' ou ');
 }
 
-/// The Matriz's short cause: "Incêndio", "Fora do limite".
+/// The short cause: "Incêndio", "Fora do limite".
 String ruleCauseShort(SafrRule r) => r.isFire ? 'Incêndio' : ruleCauseLabel(r);
 
 /// Where a cause is: a zone's name, "Qualquer lugar", a unit's name.
@@ -555,7 +564,8 @@ class TableSyncStatus {
 
   final TableSyncPhase phase;
 
-  /// When the table holding it arrived (this session only).
+  /// When the Central confirmed it: the table that answered this
+  /// session's save, else the last table the Central sent.
   final DateTime? at;
   final String? refusal;
 
@@ -570,11 +580,7 @@ class TableSyncStatus {
       phase == TableSyncPhase.noTable;
 
   String get text {
-    final t = at?.toLocal();
-    final when = t == null
-        ? ''
-        : ' · ${t.hour.toString().padLeft(2, '0')}:'
-            '${t.minute.toString().padLeft(2, '0')}';
+    final when = at == null ? '' : ' em ${dateTimeWords(at!)}';
     return switch (phase) {
       TableSyncPhase.draft => 'Alterada · ainda não está na Central',
       TableSyncPhase.sending => 'Enviando à Central…',

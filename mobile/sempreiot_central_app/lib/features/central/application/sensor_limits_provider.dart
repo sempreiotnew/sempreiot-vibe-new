@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -20,27 +19,15 @@ import 'topology_provider.dart';
 final _limitRowsProvider = StreamProvider<List<SensorLimit>>(
     (ref) => ref.watch(appDatabaseProvider).watchSensorLimits());
 
-/// The table's REV, live; null = never received.
-final _limitRevProvider = StreamProvider<int?>((ref) {
-  final db = ref.watch(appDatabaseProvider);
-  return (db.select(db.deviceMetadata)
-        ..where((t) => t.key.equals(limitTableMetaKey)))
-      .watchSingleOrNull()
-      .map((row) {
-    if (row == null) return null;
-    try {
-      final v = jsonDecode(row.value);
-      return v is Map && v['rev'] is num ? (v['rev'] as num).toInt() : null;
-    } catch (_) {
-      return null;
-    }
-  });
-});
+/// The table's REV and when it arrived, live; null = never received.
+final _limitMetaProvider = StreamProvider<({int rev, DateTime? at})?>(
+    (ref) => ref.watch(appDatabaseProvider).watchTableMeta(limitTableMetaKey));
 
 /// The board's limit table as the tablet holds it.
 final limitTableProvider = Provider<LimitTable>((ref) {
   final rows = ref.watch(_limitRowsProvider).valueOrNull;
-  final rev = ref.watch(_limitRevProvider).valueOrNull;
+  final meta = ref.watch(_limitMetaProvider).valueOrNull;
+  final rev = meta?.rev;
   if (rows == null || (rev == null && rows.isEmpty)) {
     return const LimitTable.unknown();
   }
@@ -62,7 +49,7 @@ final limitTableProvider = Provider<LimitTable>((ref) {
       units[r.ref] = v;
     }
   }
-  return LimitTable(rev: rev ?? 0, zones: zones, units: units);
+  return LimitTable(rev: rev ?? 0, zones: zones, units: units, at: meta?.at);
 });
 
 /// A unit's effective limits (§15.1): its own entry, else its zone's, else
@@ -436,6 +423,7 @@ final limitStatusProvider =
   }
   return limitRestingStatus(
     held: table.of(target) != null,
+    tableAt: table.at,
     units: [
       for (final n in units)
         LimitUnit(

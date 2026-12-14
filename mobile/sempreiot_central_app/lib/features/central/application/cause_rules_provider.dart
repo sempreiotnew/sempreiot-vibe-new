@@ -23,17 +23,18 @@ final _ruleRowsProvider = StreamProvider<List<CauseRule>>(
 final _actionRowsProvider = StreamProvider<List<RuleAction>>(
     (ref) => ref.watch(appDatabaseProvider).watchRuleActions());
 
-/// A mirrored table's REV, live; null = never received.
-final _tableRevProvider = StreamProvider.family<int?, String>(
-    (ref, key) => ref.watch(appDatabaseProvider).watchTableRev(key));
+/// A mirrored table's REV and when it arrived, live; null = never received.
+final _tableMetaProvider =
+    StreamProvider.family<({int rev, DateTime? at})?, String>(
+        (ref, key) => ref.watch(appDatabaseProvider).watchTableMeta(key));
 
 /// The board's rule table as the tablet holds it. Unknown until the board
 /// answered GET_RULES once — a board that never does runs older firmware.
 final ruleTableProvider = Provider<RuleTable>((ref) {
   final rows = ref.watch(_ruleRowsProvider).valueOrNull;
-  final rev = ref.watch(_tableRevProvider(ruleTableMetaKey)).valueOrNull;
-  if (rows == null || rev == null) return const RuleTable.unknown();
-  return RuleTable(rev: rev, rules: [
+  final meta = ref.watch(_tableMetaProvider(ruleTableMetaKey)).valueOrNull;
+  if (rows == null || meta == null) return const RuleTable.unknown();
+  return RuleTable(rev: meta.rev, at: meta.at, rules: [
     for (final r in rows)
       if (SafrRule.parse(r.record) case final rule?) rule,
   ]);
@@ -42,9 +43,9 @@ final ruleTableProvider = Provider<RuleTable>((ref) {
 /// The board's user actions as the tablet holds them.
 final actionTableProvider = Provider<ActionTable>((ref) {
   final rows = ref.watch(_actionRowsProvider).valueOrNull;
-  final rev = ref.watch(_tableRevProvider(actionTableMetaKey)).valueOrNull;
-  if (rows == null || rev == null) return const ActionTable.unknown();
-  return ActionTable(rev: rev, actions: [
+  final meta = ref.watch(_tableMetaProvider(actionTableMetaKey)).valueOrNull;
+  if (rows == null || meta == null) return const ActionTable.unknown();
+  return ActionTable(rev: meta.rev, at: meta.at, actions: [
     for (final r in rows)
       SafrAction(
         id: r.actionId,
@@ -123,12 +124,14 @@ class TableSave<T> {
 
 /// Where an entry stands: its draft, its save of this session, or — with
 /// neither — what the table holds. Null = the Central holds nothing and
-/// nothing was typed.
+/// nothing was typed. [tableAt]: when the Central last sent the table — the
+/// moment said for an entry no save of this session touched.
 TableSyncStatus? tableSyncStatus<T>({
   required T? held,
   required T? draft,
   required TableSave<T>? save,
   bool off = false,
+  DateTime? tableAt,
 }) {
   if (draft != null && draft != held) {
     // Typed after (or instead of) the last save.
@@ -152,7 +155,7 @@ TableSyncStatus? tableSyncStatus<T>({
         at: save.centralAt, off: off);
   }
   if (held == null) return null;
-  return TableSyncStatus(TableSyncPhase.confirmed, off: off);
+  return TableSyncStatus(TableSyncPhase.confirmed, at: tableAt, off: off);
 }
 
 /// Why the board refused, in the words of these two tables.

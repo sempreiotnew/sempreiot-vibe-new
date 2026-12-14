@@ -4,6 +4,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/signal_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
 import '../../application/topology_provider.dart';
+import 'reading_status_icon.dart';
 
 /// What a unit's dot says on the radial Rede map (2026-10-15): one colour
 /// per state, the loud ones first. The LED on the dot is the unit's LED
@@ -51,6 +52,7 @@ class MeshLegend extends StatelessWidget {
   final List<TopologyNode> nodes;
 
   static const legendKey = ValueKey('rede-radial-legend');
+  static const crossedKey = ValueKey('rede-legend-limit-crossed');
 
   @override
   Widget build(BuildContext context) {
@@ -61,6 +63,13 @@ class MeshLegend extends StatelessWidget {
       counts.update(radialStatusOf(n), (c) => c + 1, ifAbsent: () => 1);
     }
     final total = placed.length;
+    final crossed = placed
+        .where((n) =>
+            n.layer > 0 &&
+            n.online &&
+            !n.alarmLatched &&
+            readingStatusOfNode(n).crossed)
+        .length;
     String pct(int c) => total == 0 ? '' : ' · ${(c * 100 / total).round()} %';
 
     final rows = <Widget>[
@@ -77,6 +86,14 @@ class MeshLegend extends StatelessWidget {
           color: AppColors.secondary,
           hollow: true,
           text: '$awaiting aguardando sinal',
+        ),
+      // The thermometer / drop on a unit (reading_status_icon.dart): how
+      // many of the units heard say a limit of theirs is crossed.
+      if (crossed > 0)
+        _Row(
+          key: crossedKey,
+          color: readingHighColor,
+          text: '$crossed fora do limite',
         ),
     ];
 
@@ -117,7 +134,12 @@ class MeshLegend extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.color, required this.text, this.hollow = false});
+  const _Row({
+    super.key,
+    required this.color,
+    required this.text,
+    this.hollow = false,
+  });
   final Color color;
   final String text;
   final bool hollow;

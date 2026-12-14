@@ -17,12 +17,14 @@ import '../../application/device_update_source.dart';
 import '../../application/root_election_provider.dart';
 import '../../application/sensor_limits_provider.dart';
 import '../../application/topology_provider.dart';
+import '../../domain/readings/reading_status.dart';
 import '../../domain/readings/temp_reading.dart';
 import '../screens/device_readings_screen.dart';
 import '../screens/device_settings_screen.dart';
 import 'device_avatar.dart';
 import '../../application/system_test_provider.dart';
 import 'device_command_widgets.dart';
+import 'reading_status_icon.dart';
 import 'system_test_sheets.dart';
 import 'ota_rede_widgets.dart' show firmwareTagText;
 import 'sensor_limits_tab.dart' show limitEditorRouteFor;
@@ -573,10 +575,17 @@ class _Header extends StatelessWidget {
   final bool isRoot;
   final bool isCandidate;
 
+  static const statusKey = ValueKey('device-menu-reading-status');
+
   @override
   Widget build(BuildContext context) {
     final hasName = node.name?.isNotEmpty == true;
     final state = _stateColor(context, node);
+    // What its readings are against the user's limits (2026-12-09): one
+    // label each, under the unit, across the card. None for the central
+    // or for a unit with no sensor.
+    final status =
+        node.layer > 0 ? readingStatusOfNode(node) : const ReadingStatus();
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
       decoration: BoxDecoration(
@@ -594,106 +603,131 @@ class _Header extends StatelessWidget {
           ),
         ),
       ),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          // The model on a soft glow in the state's colour.
-          Container(
-            width: 68,
-            height: 68,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: [
-                  state.withValues(alpha: 0.28),
-                  state.withValues(alpha: 0.0),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // The model on a soft glow in the state's colour.
+              Container(
+                width: 68,
+                height: 68,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [
+                      state.withValues(alpha: 0.28),
+                      state.withValues(alpha: 0.0),
+                    ],
+                  ),
+                ),
+                child: DeviceModelAvatar(
+                  node: node,
+                  isRoot: isRoot,
+                  isCandidate: isCandidate,
+                  size: 56,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: 2),
+                    Text(
+                      deviceDisplayName(node),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: context.textPrimary,
+                        fontSize: hasName ? 16 : 13,
+                        height: 1.15,
+                        fontWeight: FontWeight.w800,
+                        fontFamily: hasName ? null : 'monospace',
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    if (node.productLabel.isNotEmpty)
+                      Text(
+                        // Non-breaking hyphens: the model code never splits.
+                        node.productLabel.replaceAll('-', '\u2011'),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: context.textSecondary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    if (hasName)
+                      Text(
+                        node.mac,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: context.textSecondary.withValues(alpha: 0.8),
+                          fontSize: 10,
+                          fontFamily: 'monospace',
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _Chip(
+                          label: node.alarmLatched
+                              ? 'Em alarme'
+                              : deviceStateLabel(node),
+                          color: state,
+                          dot: true,
+                        ),
+                        if (isRoot)
+                          const _Chip(label: 'ROOT', color: AppColors.success)
+                        else if (isCandidate)
+                          const _Chip(
+                              label: 'CANDIDATO', color: AppColors.warning),
+                        if (node.layer > 0)
+                          _Chip(
+                            label: 'Nível ${node.layer}',
+                            color: context.textSecondary,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Fechar',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => Navigator.of(context).pop(),
+                icon: Icon(Icons.close_rounded,
+                    size: 20, color: context.textSecondary),
+              ),
+            ],
+          ),
+          if (!status.isEmpty)
+            Padding(
+              key: _Header.statusKey,
+              padding: const EdgeInsets.only(top: 10, right: 6),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final kind in ReadingKind.values)
+                    if (status.of(kind) != null)
+                      ReadingStatusLabel(
+                        kind: kind,
+                        level: status.of(kind)!,
+                        muted: !node.online,
+                      ),
                 ],
               ),
             ),
-            child: DeviceModelAvatar(
-              node: node,
-              isRoot: isRoot,
-              isCandidate: isCandidate,
-              size: 56,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 2),
-                Text(
-                  deviceDisplayName(node),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: context.textPrimary,
-                    fontSize: hasName ? 16 : 13,
-                    height: 1.15,
-                    fontWeight: FontWeight.w800,
-                    fontFamily: hasName ? null : 'monospace',
-                  ),
-                ),
-                const SizedBox(height: 3),
-                if (node.productLabel.isNotEmpty)
-                  Text(
-                    // Non-breaking hyphens: the model code never splits.
-                    node.productLabel.replaceAll('-', '\u2011'),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: context.textSecondary,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                if (hasName)
-                  Text(
-                    node.mac,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: context.textSecondary.withValues(alpha: 0.8),
-                      fontSize: 10,
-                      fontFamily: 'monospace',
-                      letterSpacing: -0.2,
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _Chip(
-                      label: node.alarmLatched
-                          ? 'Em alarme'
-                          : deviceStateLabel(node),
-                      color: state,
-                      dot: true,
-                    ),
-                    if (isRoot)
-                      const _Chip(label: 'ROOT', color: AppColors.success)
-                    else if (isCandidate)
-                      const _Chip(label: 'CANDIDATO', color: AppColors.warning),
-                    if (node.layer > 0)
-                      _Chip(
-                        label: 'Nível ${node.layer}',
-                        color: context.textSecondary,
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            tooltip: 'Fechar',
-            visualDensity: VisualDensity.compact,
-            onPressed: () => Navigator.of(context).pop(),
-            icon: Icon(Icons.close_rounded,
-                size: 20, color: context.textSecondary),
-          ),
         ],
       ),
     );
@@ -842,19 +876,23 @@ class _ReadingsTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final offline = !node.online;
     final muted = context.textSecondary.withValues(alpha: 0.7);
+    // The icons say where each reading stands against the user's limits
+    // (reading_status_icon.dart): colour and fill. Red only in a heat
+    // alarm; grey and still when the unit is not heard.
+    final status = readingStatusOfNode(node);
+    final tempLevel = status.temperature ?? ReadingLevel.ok;
+    final humLevel = status.humidity;
+    Color valueColor(ReadingKind kind, ReadingLevel? level) =>
+        level == null || level == ReadingLevel.ok
+            ? context.textPrimary
+            : readingLevelColor(context, kind, level);
     final tempColor = offline
         ? muted
         : node.heatAlarm
             ? AppColors.error
-            : context.textPrimary;
-    final otherColor = offline ? muted : context.textPrimary;
-    // The thermometer takes the colour of the reading — the scale of the
-    // central's own thermometer on Principal — and red in a heat alarm.
-    final gaugeColor = offline
-        ? muted
-        : node.heatAlarm
-            ? AppColors.error
-            : readingsGaugeColor(node.tempTenths!);
+            : valueColor(ReadingKind.temperature, tempLevel);
+    final otherColor =
+        offline ? muted : valueColor(ReadingKind.humidity, humLevel);
     final humidity =
         node.humidityPct == null ? '—' : humidityText(node.humidityPct!);
     const valueStyle = TextStyle(
@@ -904,8 +942,16 @@ class _ReadingsTile extends StatelessWidget {
                       const SizedBox(height: 5),
                       Row(
                         children: [
-                          Icon(Icons.thermostat_rounded,
-                              key: thermometerKey, size: 15, color: gaugeColor),
+                          ReadingStatusIcon(
+                            key: thermometerKey,
+                            kind: ReadingKind.temperature,
+                            level: tempLevel,
+                            // 18: the tile's height is fixed, and this is
+                            // what its line holds.
+                            size: 18,
+                            muted: offline,
+                            alarm: node.heatAlarm,
+                          ),
                           const SizedBox(width: 2),
                           Flexible(
                             child: Text(
@@ -916,11 +962,17 @@ class _ReadingsTile extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(width: 14),
-                          _HumidityDrop(
-                            key: dropKey,
-                            pct: node.humidityPct,
-                            color: offline ? muted : AppColors.info,
-                          ),
+                          if (humLevel == null)
+                            Icon(Icons.water_drop_outlined,
+                                key: dropKey, size: 16, color: muted)
+                          else
+                            ReadingStatusIcon(
+                              key: dropKey,
+                              kind: ReadingKind.humidity,
+                              level: humLevel,
+                              size: 18,
+                              muted: offline,
+                            ),
                           const SizedBox(width: 3),
                           Flexible(
                             child: Text(
@@ -950,51 +1002,6 @@ class _ReadingsTile extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// The colour of a temperature on the thermometer of the readings tile:
-/// green below 30 °C, amber below 50 °C, red from there (as Principal's
-/// "temperatura da central").
-Color readingsGaugeColor(int tempTenths) => tempTenths < 300
-    ? AppColors.success
-    : tempTenths < 500
-        ? AppColors.warning
-        : AppColors.error;
-
-/// How much of the humidity drop is filled: the reading itself, 0..1.
-double humidityDropFill(int? pct) =>
-    pct == null ? 0 : (pct.clamp(0, 100)) / 100;
-
-/// A drop that fills from the bottom with the humidity: empty outline at
-/// 0 %, full at 100 %. Nothing but the reading is drawn — no animation of
-/// its own.
-class _HumidityDrop extends StatelessWidget {
-  const _HumidityDrop({super.key, required this.pct, required this.color});
-  final int? pct;
-  final Color color;
-
-  static const _size = 14.0;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: _size,
-      height: _size,
-      child: Stack(
-        alignment: Alignment.bottomCenter,
-        children: [
-          Icon(Icons.water_drop_outlined, size: _size, color: color),
-          ClipRect(
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              heightFactor: humidityDropFill(pct),
-              child: Icon(Icons.water_drop, size: _size, color: color),
-            ),
-          ),
-        ],
       ),
     );
   }

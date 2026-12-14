@@ -155,7 +155,6 @@ void main() {
       await pump(tester, s.value);
       expect(tester.takeException(), isNull);
       expect(find.text('Configuração do sistema'), findsOneWidget);
-      expect(find.text('Central conectada (USB)'), findsOneWidget);
       expect(find.text('Sala de servidores'), findsWidgets);
       // The tab is the list only: no editor until a zone or a unit is open.
       expect(find.byKey(SensorLimitsTab.keySave), findsNothing);

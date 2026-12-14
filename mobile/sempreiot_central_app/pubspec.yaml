@@ -59,6 +59,9 @@ flutter:
     - assets/images/logo_no_shadow.png
     - assets/images/google_icon.png
     - assets/images/logo_no_color.png
+    # The status of a unit's readings on its card: a 3D thermometer and drop
+    # per status, rendered by tool/blender/reading_icons.py.
+    - assets/icons/
     # Rede 3D device models, pre-rendered from assets/models/<slug>.glb (the
     # .glb itself is not bundled). Written by tool/blender/factory.sh.
     # >>> device-models (generated — do not edit by hand)

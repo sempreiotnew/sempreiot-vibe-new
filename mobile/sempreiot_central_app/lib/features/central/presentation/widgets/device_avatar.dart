@@ -13,6 +13,7 @@ import '../../domain/safr/safr_product.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import 'network_3d/device_model_painter.dart';
 import 'network_3d/device_model_sprites.dart';
+import 'device_limit_aura.dart';
 
 /// Opacity of a device that has been silent for longer than
 /// [topologyStaleAfter]: still shown, visibly faded.
@@ -98,6 +99,9 @@ class DeviceAvatar extends StatelessWidget {
     return Stack(
       clipBehavior: Clip.none,
       children: [
+        // A limit of its readings is crossed: the soft aura, behind it.
+        if (DeviceLimitAura.levelFor(node) != null)
+          DeviceLimitAura(node: node, size: diameter),
         // Outer ring + inner avatar (double-ring look)
         Container(
           width: diameter,
@@ -446,6 +450,9 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
       child: Stack(
         clipBehavior: Clip.none,
         children: [
+          // A limit of its readings is crossed: the soft aura, behind it.
+          if (DeviceLimitAura.levelFor(node) != null)
+            DeviceLimitAura(node: node, size: size),
           Positioned.fill(
             child: CustomPaint(
               painter: DeviceModelPainter(

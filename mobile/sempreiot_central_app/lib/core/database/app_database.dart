@@ -806,6 +806,25 @@ class AppDatabase extends _$AppDatabase {
         }
       });
 
+  /// The REV of the table stored under [key] and when it last arrived from
+  /// the board; null = never received.
+  Stream<({int rev, DateTime? at})?> watchTableMeta(String key) =>
+      (select(deviceMetadata)..where((t) => t.key.equals(key)))
+          .watchSingleOrNull()
+          .map((row) {
+        if (row == null) return null;
+        try {
+          final v = jsonDecode(row.value);
+          if (v is! Map || v['rev'] is! num) return null;
+          return (
+            rev: (v['rev'] as num).toInt(),
+            at: v['at'] is String ? DateTime.tryParse(v['at'] as String) : null,
+          );
+        } catch (_) {
+          return null;
+        }
+      });
+
   /// How many units carry this label (DEL_LABEL is refused while any does).
   Future<int> countUnitsWithLabel(int kind, int labelId) async {
     final column = kind == 1 ? meshDevices.zoneId : meshDevices.addressId;

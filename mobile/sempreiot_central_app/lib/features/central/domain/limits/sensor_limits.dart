@@ -1,4 +1,5 @@
 import '../safr/safr_v2_payloads.dart';
+import '../when_words.dart';
 
 // The user's sensor limits (protocol §15, v3.17; phase 4 brief §9.2, §9.4):
 // the board's table as the tablet holds it, what a unit's effective limits
@@ -41,13 +42,18 @@ class LimitTable {
     this.rev,
     this.zones = const {},
     this.units = const {},
+    this.at,
   });
 
   /// Nothing received from the board yet.
   const LimitTable.unknown()
       : rev = null,
         zones = const {},
-        units = const {};
+        units = const {},
+        at = null;
+
+  /// When the Central last sent it; null = not known.
+  final DateTime? at;
 
   /// The table's revision; null = the board never sent one (an older board,
   /// or not asked yet).
@@ -332,8 +338,8 @@ class LimitSaveStatus {
   /// A battery unit still has to take it (it does on its next wake).
   final bool batteryWaiting;
 
-  /// When the last confirmation arrived (the board's table, or the last
-  /// unit).
+  /// When the last confirmation arrived: the board's table or the last
+  /// unit of this session's save, else the last table the Central sent.
   final DateTime? at;
 
   /// Why the board refused.
@@ -348,13 +354,7 @@ class LimitSaveStatus {
 
   /// The status line.
   String text({bool deleting = false}) {
-    String clock(DateTime t) {
-      final l = t.toLocal();
-      return '${l.hour.toString().padLeft(2, '0')}:'
-          '${l.minute.toString().padLeft(2, '0')}';
-    }
-
-    final when = at == null ? '' : ' · ${clock(at!)}';
+    final when = at == null ? '' : ' em ${dateTimeWords(at!)}';
     return switch (phase) {
       LimitSavePhase.sending => 'Enviando à Central…',
       LimitSavePhase.refused =>
@@ -498,6 +498,7 @@ class LimitUnit {
 LimitSaveStatus? limitRestingStatus({
   required bool held,
   required List<LimitUnit> units,
+  DateTime? tableAt,
 }) {
   final listed = [
     for (final u in units)
@@ -516,5 +517,6 @@ LimitSaveStatus? limitRestingStatus({
     );
   }
   if (!held) return null;
-  return LimitSaveStatus(phase: LimitSavePhase.done, unitsTotal: listed.length);
+  return LimitSaveStatus(
+      phase: LimitSavePhase.done, unitsTotal: listed.length, at: tableAt);
 }
