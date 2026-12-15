@@ -3,16 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/theme/app_colors.dart';
-import '../../../../core/theme/theme_ext.dart';
 import '../../application/sensor_limits_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/limits/sensor_limits.dart';
 import 'device_avatar.dart';
+import 'send_sheet_frame.dart';
+import 'table_send_sheet.dart'
+    show TableSendState, tableSendIcon, tableSendText;
 
-/// The sheet that follows a "Salvar na Central" of sensor limits: every
-/// device the save reaches, drawn as on Rede (its model with its live LED),
-/// with one check when the Central holds the limits and is sending them to
+/// The sending sheet ([SendSheetFrame], the app's one) of the sensor limits:
+/// it follows a "Salvar na Central" and opens again from the status line of
+/// the screen. The Central first, then every device the limits reach, drawn
+/// as on Rede (its model with its live LED), with one check when the Central holds the limits and is sending them to
 /// it and two when the device itself acknowledged (protocol §15.4).
 ///
 /// It does not wait in silence: a device that has not acknowledged is sent
@@ -27,6 +29,10 @@ import 'device_avatar.dart';
 /// PENDING_LIMITS flag clearing — never a guess. Closing the sheet stops the
 /// tablet's attempts, not the Central: it keeps sending (once a minute) and
 /// the status line of the screen keeps saying where it stands.
+///
+/// Opened with no save of this session, it only shows what the Central's table
+/// and the units' flags say: nothing is sent and nothing is counted. Opened
+/// when everything is already confirmed, it stays until it is closed.
 ///
 /// Returns true when it closed by itself because everything was confirmed.
 Future<bool> showLimitSendSheet(
@@ -70,6 +76,8 @@ class LimitSendSheet extends ConsumerStatefulWidget {
 
   static const keyStatus = ValueKey('limit-send-status');
   static const keyRetry = ValueKey('limit-send-retry');
+  static const keyCentral = ValueKey('limit-send-central');
+  static const keyCentralText = ValueKey('limit-send-central-text');
   static Key unitKey(String mac) => ValueKey('limit-send-unit-$mac');
   static Key unitTextKey(String mac) => ValueKey('limit-send-unit-text-$mac');
 
@@ -93,6 +101,10 @@ class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
   bool _resendFailed = false;
   bool _busy = false;
   bool _closed = false;
+
+  /// Nothing was left to confirm when the sheet opened: it was opened to be
+  /// read, so it does not close by itself.
+  bool? _doneAtOpen;
 
   @override
   void dispose() {
@@ -131,8 +143,18 @@ class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
   bool _absorb() {
     final target = widget.target;
     final save = ref.read(limitSaveProvider)[target];
-    final held = save != null &&
-        save.centralAt != null &&
+    if (save == null) {
+      // No save of this session: where the units stand now, by their flags.
+      _started = true;
+      _confirmed
+        ..clear()
+        ..addAll([
+          for (final n in _units())
+            if (!n.pendingLimits) n.mac
+        ]);
+      return true;
+    }
+    final held = save.centralAt != null &&
         ref.read(limitTableProvider).holds(target, save.values);
     if (!held) return false;
     if (!_started) _start();
@@ -213,7 +235,9 @@ class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
     final battery = rows.any((r) => r.$1.isLeaf);
 
     // Everything confirmed: the sheet's work is over.
-    if (_started && confirmed == rows.length) {
+    final done = _started && confirmed == rows.length;
+    _doneAtOpen ??= done;
+    if (done && !_doneAtOpen!) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _closeDone());
     }
 
@@ -241,119 +265,64 @@ class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
     } else {
       headline = 'Confirmado pela Central · $confirmed de ${rows.length} '
           '${rows.length == 1 ? 'dispositivo confirmou' : 'dispositivos confirmaram'}'
-          '${battery ? '\nDispositivo Bateria recebe ao acordar, a cada 60 s.' : ''}';
+          '${battery && !done ? '\nDispositivo Bateria recebe ao acordar, a cada 60 s.' : ''}';
     }
-    final headlineColor = bad ? AppColors.error : context.textSecondary;
     // A delete cannot be sent again: no button for its devices.
     final offerRetry =
         centralFailed || _resendFailed || (failed > 0 && _resends);
 
-    // A sheet in landscape has little height: capped, and it scrolls.
-    final maxHeight = MediaQuery.sizeOf(context).height * 0.88;
-    return SafeArea(
-      top: false,
-      child: Container(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        decoration: BoxDecoration(
-          color: context.surfaceColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-          border: Border.all(color: context.borderColor.withValues(alpha: 0.6)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const SizedBox(height: 8),
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: context.borderColor,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 10, 8, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Enviando os limites · ${widget.title}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: context.textPrimary,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Fechar',
-                    onPressed: () => Navigator.of(context).pop(false),
-                    icon: Icon(Icons.close_rounded,
-                        size: 20, color: context.textSecondary),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
-              child: Row(
-                children: [
-                  if (!_started && !centralFailed) ...[
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    const SizedBox(width: 10),
-                  ],
-                  Expanded(
-                    child: Text(
-                      headline,
-                      key: LimitSendSheet.keyStatus,
-                      style: TextStyle(color: headlineColor, fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                itemCount: rows.length,
-                itemBuilder: (context, i) => _UnitSendRow(
-                  key: LimitSendSheet.unitKey(rows[i].$1.mac),
-                  node: rows[i].$1,
-                  progress: rows[i].$2,
-                  resends: _resends,
-                  paused: _resendFailed,
-                ),
-              ),
-            ),
-            if (offerRetry)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    key: LimitSendSheet.keyRetry,
-                    onPressed:
-                        _busy ? null : () => _retry(wholeSave: centralFailed),
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
-                    label: const Text('Tentar de novo'),
-                  ),
-                ),
-              )
-            else
-              const SizedBox(height: 10),
-          ],
-        ),
-      ),
+    final central = held
+        ? TableSendState.confirmed
+        : centralFailed
+            ? TableSendState.failed
+            : save?.ack == LimitAck.ok
+                ? TableSendState.accepted
+                : TableSendState.sending;
+    final board = ref.watch(topologyProvider
+        .select((nodes) => nodes.where((n) => n.layer == 0).firstOrNull));
+    final deleting = save?.deleting ?? false;
+    return SendSheetFrame(
+      title: 'Limites dos sensores · ${widget.title}',
+      headline: headline,
+      statusKey: LimitSendSheet.keyStatus,
+      bad: bad,
+      working: !bad && !done,
+      rowCount: rows.length + 1,
+      rowBuilder: (context, i) {
+        if (i == 0) {
+          return SendRow(
+            key: LimitSendSheet.keyCentral,
+            node: board,
+            icon: Icons.developer_board_rounded,
+            title: 'Central',
+            text: centralFailed
+                ? 'não confirmou'
+                : tableSendText(central, null, deleting: deleting),
+            textKey: LimitSendSheet.keyCentralText,
+            mark: tableSendIcon(central),
+            confirmed: held,
+            failed: centralFailed,
+          );
+        }
+        final (node, progress) = rows[i - 1];
+        return SendRow(
+          key: LimitSendSheet.unitKey(node.mac),
+          node: node,
+          title: deviceDisplayName(node),
+          text: limitUnitSendText(progress,
+              battery: node.isLeaf, resends: _resends, paused: _resendFailed),
+          textKey: LimitSendSheet.unitTextKey(node.mac),
+          mark: limitUnitSendIcon(progress.state),
+          confirmed: progress.state == LimitUnitSend.confirmed,
+          failed: progress.state == LimitUnitSend.failed,
+        );
+      },
+      note: rows.isEmpty
+          ? 'Nenhum dispositivo recebe estes limites agora.'
+          : null,
+      retryKey: LimitSendSheet.keyRetry,
+      offerRetry: offerRetry,
+      onRetry: _busy ? null : () => _retry(wholeSave: centralFailed),
     );
   }
 }
@@ -390,74 +359,5 @@ String limitUnitSendText(LimitUnitProgress p,
       return p.lastAttempt
           ? '$attempt · aguardando a confirmação · ${p.secondsLeft} s'
           : '$attempt · sem confirmação, nova tentativa em ${p.secondsLeft} s';
-  }
-}
-
-class _UnitSendRow extends StatelessWidget {
-  const _UnitSendRow({
-    super.key,
-    required this.node,
-    required this.progress,
-    required this.resends,
-    required this.paused,
-  });
-
-  final TopologyNode node;
-  final LimitUnitProgress progress;
-  final bool resends;
-  final bool paused;
-
-  @override
-  Widget build(BuildContext context) {
-    final state = progress.state;
-    final text = limitUnitSendText(progress,
-        battery: node.isLeaf, resends: resends, paused: paused);
-    // Cyan is the one "confirmed" colour, as on the device's LED.
-    final color = switch (state) {
-      LimitUnitSend.waiting || LimitUnitSend.sent => context.textSecondary,
-      LimitUnitSend.confirmed => AppColors.ledCyan,
-      LimitUnitSend.failed => AppColors.error,
-    };
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 56),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Row(
-          children: [
-            DeviceModelAvatar(node: node, size: 44),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    deviceDisplayName(node),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: context.textPrimary, fontSize: 14),
-                  ),
-                  Text(
-                    text,
-                    key: LimitSendSheet.unitTextKey(node.mac),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: state == LimitUnitSend.failed
-                          ? AppColors.error
-                          : context.textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Icon(limitUnitSendIcon(state),
-                size: 22, color: color, semanticLabel: text),
-          ],
-        ),
-      ),
-    );
   }
 }

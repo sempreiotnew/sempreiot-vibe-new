@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_colors.dart';
@@ -136,10 +139,74 @@ class CommandTicks extends StatelessWidget {
 /// of the tablet: the unit's own signal is its LED.
 const alarmRippleEveryMs = 1200;
 
+/// The alarm's own red: brighter than the app's error red, so it is the
+/// strongest thing on the map.
+const alarmRingColor = Color(0xFFFF1F2E);
+
+/// A unit in alarm, on the Rede map and on its card: three red rings running
+/// outwards from [inner] to [outer], one set per [t] 0..1, over a red glow and
+/// a ring at [inner] that never go out — between two sets the unit is still red.
+/// [px] is one screen pixel in canvas units: zoomed out, the rings keep
+/// their thickness and their reach on screen (2026-12-15: at the far zoom
+/// they were a pixel wide and could not be seen).
+void paintAlarmRings(
+  Canvas canvas,
+  Offset center, {
+  required double inner,
+  required double outer,
+  required double t,
+  double px = 1,
+}) {
+  final u = math.max(1.0, px);
+  final from = math.max(inner, 7 * u);
+  final to = math.max(outer, 30 * u);
+  // Behind a model that can be read the glow leaves its outline clear; far
+  // out, where the unit is a dot, it is a solid red spot.
+  final core = 0.8 + 0.2 * ((u - 1) / 1.5).clamp(0.0, 1.0);
+  canvas.drawCircle(
+    center,
+    to,
+    Paint()
+      ..shader = ui.Gradient.radial(center, to, [
+        alarmRingColor.withValues(alpha: core),
+        alarmRingColor.withValues(alpha: core),
+        alarmRingColor.withValues(alpha: core * 0.5),
+        alarmRingColor.withValues(alpha: 0),
+      ], [
+        0,
+        from / to,
+        math.min(0.95, from / to + 0.2),
+        1,
+      ]),
+  );
+  // The ring at the unit's edge stays; the others leave from it.
+  canvas.drawCircle(
+    center,
+    from,
+    Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.4 * u
+      ..color = alarmRingColor,
+  );
+  for (final lag in const [0.0, 0.2, 0.4]) {
+    final k = ((t - lag) / (1 - lag)).clamp(0.0, 1.0);
+    if (k <= 0 || k >= 1) continue;
+    canvas.drawCircle(
+      center,
+      from + (to - from) * Curves.easeOutCubic.transform(k),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (3.4 * (1 - k) + 1.4) * u
+        ..color = alarmRingColor.withValues(alpha: 1 - k * k),
+    );
+  }
+}
+
 /// Rings that spread from a unit once, when a command reached it (cyan,
 /// the confirmed colour) or when nothing came back (red). Give it a new key
 /// for every step so each one plays once. With [repeat] they spread again
-/// every [alarmRippleEveryMs] until the widget goes: a unit in alarm.
+/// every [alarmRippleEveryMs] until the widget goes: a unit in alarm, drawn
+/// by [paintAlarmRings].
 class CommandRipple extends StatefulWidget {
   const CommandRipple({
     super.key,
@@ -201,6 +268,7 @@ class _CommandRippleState extends State<CommandRipple>
                   : _c.value,
               color: widget.color,
               inner: widget.diameter / 2,
+              alarm: widget.repeat,
             ),
           ),
         ),
@@ -210,15 +278,25 @@ class _CommandRippleState extends State<CommandRipple>
 }
 
 class _RipplePainter extends CustomPainter {
-  _RipplePainter({required this.t, required this.color, required this.inner});
+  _RipplePainter({
+    required this.t,
+    required this.color,
+    required this.inner,
+    this.alarm = false,
+  });
   final double t;
   final Color color;
   final double inner;
+  final bool alarm;
 
   @override
   void paint(Canvas canvas, Size size) {
     final c = size.center(Offset.zero);
     final outer = size.width / 2;
+    if (alarm) {
+      paintAlarmRings(canvas, c, inner: inner, outer: outer, t: t);
+      return;
+    }
     for (final lag in const [0.0, 0.28]) {
       final k = ((t - lag) / (1 - lag)).clamp(0.0, 1.0);
       if (k <= 0 || k >= 1) continue;

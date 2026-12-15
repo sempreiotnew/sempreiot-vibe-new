@@ -598,9 +598,13 @@ Principal needs without watching the live map — the numbers and the last event
   `wet`: the unit said `SENSOR_WET` (protocol §7.1.2) — listed as "Sensor molhado". **An older
   phone reads any `w` that is not `battery` as "sem comunicação"**, so on an app older than this a
   wet sensor is listed with the wrong reason until the phone is updated.
-- `n` units installed (heard at least once) · `nt` units that need attention — not heard, or battery
-  under 20 %, what the Rede legend already flags; what a "trouble" finally is waits for the product's
-  definition · `tr` the first 10 of them, by name and why (`offline` | `battery`) · `ev` the last
+- *(2026-12-15)* A `tr` entry may say `w` = `limit` with `lw` (the unit's active limit warnings,
+  protocol §15.6, the four `safrLimitWarn*` bits): its temperature or humidity is outside the user's
+  limits — a problem, never an alarm — listed as "Temperatura alta", "Temp. alta · Umidade alta". The
+  same caution: an older phone says "sem comunicação" of it until it is updated.
+- `n` units installed (heard at least once) · `nt` units that need attention — not heard, a wet sensor,
+  a reading outside the user's limits, or battery under 20 %; one unit counts once, with the first of
+  these · `tr` the first 10 of them, by name and why (`offline` | `wet` | `limit` | `battery`) · `ev` the last
   **20** rows of the tablet's event table (`DeviceEvents`), newest first, already in words: time,
   severity (0 ok · 1 trouble · 2 alert · 3 alarm), text. *(2026-11-23)* An event may also say `k`,
   the kind it is listed with when that is not the severity's own (`4` = AVISO: a manual test, news

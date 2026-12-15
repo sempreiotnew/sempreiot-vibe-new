@@ -25,6 +25,7 @@ import '../../domain/safr/safr_v2_frame.dart' show SafrMsgType;
 import 'device_command_widgets.dart';
 import 'device_menu.dart' show deviceAnchorOf;
 import 'device_avatar.dart';
+import 'device_limit_aura.dart';
 import 'network_3d/device_model_sprites.dart';
 import 'mesh_legend.dart';
 import 'ota_rede_widgets.dart';
@@ -324,8 +325,12 @@ class _MeshMapState extends ConsumerState<MeshMap>
   /// label is dropped when it would land on a halo or on a label already
   /// placed. All of them appear only once the zoom leaves room
   /// (`radialNameRoom`).
-  ({Map<String, bool> names, Map<String, bool> versions, Set<String> dbm})
-      _radialLabels(
+  ({
+    Map<String, bool> names,
+    Map<String, bool> versions,
+    Set<String> dbm,
+    Map<String, bool> icons,
+  }) _radialLabels(
     _MeshLayout layout,
     List<TopologyNode> nodes,
     String? boardMac, {
@@ -352,6 +357,31 @@ class _MeshMapState extends ConsumerState<MeshMap>
         if (e.key != mac && e.value.overlaps(rect)) return false;
       }
       return true;
+    }
+
+    // The icons of the readings that are out, beside their unit, before any
+    // label: on the left, or on the right when a neighbour is in the way.
+    final icons = <String, bool>{};
+    final offline = [
+      for (final n in nodes)
+        if (layout.positions[n.mac] case final p? when !n.online)
+          // OFFLINE, at the top right of the halo.
+          Rect.fromLTWH(p.dx - 2, p.dy - radialHaloDiameter(n) / 2 - 6, 48, 14),
+    ];
+    for (final n in sorted) {
+      final at = layout.positions[n.mac];
+      final count = DeviceLimitIcons.outOf(n).length;
+      if (at == null || count == 0) continue;
+      final size = radialUnitSize(n);
+      final h = DeviceLimitIcons.plateFor(size);
+      final w = DeviceLimitIcons.widthFor(count, size);
+      final away = size / 2 + DeviceLimitIcons.aside;
+      final left = Rect.fromLTWH(at.dx - away - w, at.dy - h / 2, w, h);
+      final right = Rect.fromLTWH(at.dx + away, at.dy - h / 2, w, h);
+      bool free(Rect r) => clear(n.mac, r) && !offline.any(r.overlaps);
+      final onRight = !free(left) && free(right);
+      taken.add(onRight ? right : left);
+      icons[n.mac] = onRight;
     }
 
     final names = <String, bool>{};
@@ -419,7 +449,7 @@ class _MeshMapState extends ConsumerState<MeshMap>
         dbm.add(n.mac);
       }
     }
-    return (names: names, versions: pills, dbm: dbm);
+    return (names: names, versions: pills, dbm: dbm, icons: icons);
   }
 
   /// The layout drawn this frame: [target] once the units are there, on
@@ -905,6 +935,8 @@ class _MeshMapState extends ConsumerState<MeshMap>
                                         pitch: layout.pitch,
                                         nameAbove: labels?.names[node.mac],
                                         pillLeft: labels?.versions[node.mac],
+                                        iconsRight:
+                                            labels?.icons[node.mac] ?? false,
                                         showTypeIcon: widget.showTypeIcons,
                                         onTap: (anchor) =>
                                             widget.onNodeTap(node, anchor),
@@ -1217,7 +1249,7 @@ class _MeshGraphPainter extends CustomPainter {
   }) : super(repaint: repaint);
 
   /// Is this unit in alarm right now (DeviceLedEngine.inAlarm)? One in
-  /// alarm spreads the packets' rings in red, again every
+  /// alarm spreads red rings ([paintAlarmRings]), again every
   /// [alarmRippleEveryMs], until its alarm ends.
   final bool Function(TopologyNode node)? inAlarm;
 
@@ -1444,16 +1476,24 @@ class _MeshGraphPainter extends CustomPainter {
       }
     }
 
-    // In alarm: the same rings from the unit, red, one drop after another.
+    // In alarm: red rings from the unit, one drop after another, as visible
+    // zoomed out as they are close up.
     final alarm = inAlarm;
     if (alarm != null) {
       final t = (nowMs % alarmRippleEveryMs) / packetRippleMs;
-      if (t < 1) {
-        for (final n in nodes) {
-          if (alarm(n)) {
-            _ripple(canvas, layout.positions[n.mac], AppColors.error, t);
-          }
-        }
+      final zoom = transform == null ? 1.0 : _scaleOf(transform!.value);
+      for (final n in nodes) {
+        final at = layout.positions[n.mac];
+        if (at == null || !alarm(n)) continue;
+        paintAlarmRings(
+          canvas,
+          // The picture's middle: on the tree it is a little over its slot.
+          layout.radial ? at : at - const Offset(0, 3),
+          inner: layout.radial ? radialUnitSize(n) * 0.62 : 27,
+          outer: 52,
+          t: t,
+          px: 1 / zoom,
+        );
       }
     }
 
@@ -1487,7 +1527,7 @@ class _MeshGraphPainter extends CustomPainter {
 
   /// Paints the RSSI value on a pill at the middle of a link.
   void _linkLabel(Canvas canvas, _Polyline path, String text, Color color) {
-    final pos = path.at(path.length * 0.5).position;
+    final pos = path.at(path.length * layout.pillAt).position;
 
     final tp = TextPainter(
       text: TextSpan(
@@ -2065,18 +2105,25 @@ class _MeshLayout {
 
   // Chip footprint: node chip 104 × ~62, central chip 120 × ~95.
   // The same margin on both sides keeps the tree centred; the left one
-  // also hosts the rotated lane labels.
-  static const _gutter = 36.0;
+  // also hosts the rotated lane labels, clear of the first unit's icons.
+  static const _gutter = 52.0;
   static const _edge = 12.0;
   static const _minAcross = 116.0; // node pitch along a row
   static const _minLane = 104.0; // row pitch
   static const _tabletAside = 112.0; // tablet ↔ central, centre to centre
 
-  // The tree on its side: a layer every [_sideLane] at least (a chip is
-  // 104 wide, and the link with its dBm pill needs the rest), a unit every
+  // The tree on its side: a layer every [_sideLane] at least (the link with
+  // its dBm pill, then room for the icons of the readings that are out, on
+  // the left of the unit — [DeviceLimitIcons.maxIcons]), a unit every
   // [_sideAcross] down a column (a chip is ~65 tall). The top margin also
   // hosts the lane labels.
-  static const _sideLane = 150.0;
+  static const _sideLane = 200.0;
+
+  /// Where the dBm pill sits on a link, from the child up: the middle; on
+  /// the tree on its side a little nearer the parent, clear of the child's
+  /// icons.
+  double get pillAt => horizontal ? 0.58 : 0.5;
+
   static const _sideAcross = 84.0;
   static const _sideEdge = 16.0;
   static const _sideTop = 34.0;
@@ -2731,6 +2778,7 @@ class _NodeChip extends StatelessWidget {
                         size: 46,
                         typeIcon: showTypeIcon,
                       ),
+                      DeviceLimitIcons(node: node, size: 46),
                       if (!node.online)
                         const Positioned(
                           right: -24,
@@ -2747,7 +2795,8 @@ class _NodeChip extends StatelessWidget {
                       // The firmware it runs, and whether another waits on
                       // the board, as a pill at the bottom right of the
                       // avatar (ALARME is at the bottom left, ROOT on top,
-                      // the ticks on the right, OFFLINE top right: nothing
+                      // the ticks on the right, OFFLINE top right, the
+                      // readings that are out on the left: nothing
                       // shares a corner). Nothing when the unit never said
                       // its version, or when Rede's switch is off. In a
                       // rollout the line under the name says it instead.
@@ -2825,6 +2874,7 @@ class _RadialChip extends StatelessWidget {
     required this.nameAbove,
     required this.onTap,
     this.pillLeft,
+    this.iconsRight = false,
     this.showTypeIcon = true,
   });
 
@@ -2841,6 +2891,9 @@ class _RadialChip extends StatelessWidget {
   /// The firmware pill at the bottom right (false), mirrored to the
   /// bottom left (true) or nowhere (null: the switch off, or no place).
   final bool? pillLeft;
+
+  /// The readings that are out: on the right (a neighbour on the left).
+  final bool iconsRight;
 
   /// The moon / plug at the top left (off: Rede's switch).
   final bool showTypeIcon;
@@ -2900,12 +2953,22 @@ class _RadialChip extends StatelessWidget {
                           ),
                         );
                       }
-                      return DeviceModelAvatar(
-                        node: node,
-                        isRoot: isRoot,
-                        isCandidate: isCandidate,
-                        size: size,
-                        typeIcon: showTypeIcon,
+                      return Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          DeviceModelAvatar(
+                            node: node,
+                            isRoot: isRoot,
+                            isCandidate: isCandidate,
+                            size: size,
+                            typeIcon: showTypeIcon,
+                          ),
+                          DeviceLimitIcons(
+                            node: node,
+                            size: size,
+                            onRight: iconsRight,
+                          ),
+                        ],
                       );
                     },
                   ),

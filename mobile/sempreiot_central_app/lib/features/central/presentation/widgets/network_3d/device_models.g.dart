@@ -9,7 +9,7 @@ import 'device_model_sprites.dart';
 const deviceModelSpecs = <DeviceModelSpec>[
   DeviceModelSpec(
     slug: 'smoke_detector',
-    productCodes: [0x0301], // SIOT-SMOKE-01
+    productCodes: [0x0301, 0x0205], // SIOT-SMOKE-01, SIOT-SMOKE-AC-01
     familyFallback: SafrProductFamily.leaf,
     central: false,
     atlas: 'assets/models/smoke_detector_atlas.png',

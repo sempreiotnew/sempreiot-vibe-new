@@ -44,5 +44,7 @@ CONFIG_SIOT_DEV_MODEL="SIOT-LEAF-01"
 CONFIG_SIOT_LEAF_SLEEP_DEEP=y
 CONFIG_SIOT_LEAF_HB_INTERVAL_S=60
 CONFIG_SIOT_LEAF_SETUP_WINDOW_S=120
-CONFIG_SIOT_SENSOR_MOCK=y
+# The real sensors (2026-12-10): a battery unit with no HDC2080 reports no temperature / humidity
+# (the mock invented 25.0 C / 45 % and a 100 % battery). Bench scripts: before-production.md item 13.
+CONFIG_SIOT_SENSOR_MOCK=n
 CONFIG_SIOT_LEAF_SETUP_MAX_S=600

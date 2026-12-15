@@ -22,7 +22,7 @@
     {
       "slug": "smoke_detector",
       "glb": "assets/models/smoke_detector.glb",
-      "products": ["SIOT-SMOKE-01"],
+      "products": ["SIOT-SMOKE-01", "SIOT-SMOKE-AC-01"],
       "familyFallback": "leaf",
       "orthoScale": 0.125,
       "markers": {

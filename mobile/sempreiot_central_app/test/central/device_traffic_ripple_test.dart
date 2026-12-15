@@ -132,7 +132,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     final rings = tester.widget<CommandRipple>(find.byType(CommandRipple));
-    expect(rings.color, AppColors.error);
+    expect(rings.color, alarmRingColor);
     expect(rings.repeat, isTrue);
     // Still there long after one set of rings has faded.
     now = now.add(const Duration(seconds: 5));

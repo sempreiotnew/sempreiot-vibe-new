@@ -243,7 +243,7 @@ What the tablet cannot show and does not pretend to: a leaf that is unbound or i
 
 - Firmware (2026-09-28, bench pending): `firmware/apps/leaf` (no Mesh-Lite), `components/core/siot_leaf_proto`
   (host-tested protocol pieces), `components/net/siot_leafcore` (runtime), `components/platform/siot_sensor`
-  (mock). The parent role on the node is not built yet (brief step 3). Plan: `docs/phases-development/phase2-leaf-brief.md`.
+  (the real backend since 2026-12-10 — HDC2080 or nothing; the mock until then). The parent role on the node is not built yet (brief step 3). Plan: `docs/phases-development/phase2-leaf-brief.md`.
 - Shared today: `siot_survey` (probe / offer), `siot_devtab` and the tablet's `MeshDevices` (role 2, 180 s rule),
   `siot_provisioning`.
 - Specs: **protocol §12** (normative), §3.2, §7.3–§7.5, §7.11, §7.14, §7.15, §9.2, §11; reference §2, §3.2 row 2.7,

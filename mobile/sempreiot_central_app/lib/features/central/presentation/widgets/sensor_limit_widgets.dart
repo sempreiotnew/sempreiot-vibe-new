@@ -235,11 +235,13 @@ class FireRuleNotice extends StatelessWidget {
 
 /// The status of a save, as far as what came back says: amber while the
 /// Central or the units have not confirmed, green only once they did, red
-/// when the Central refused or did not answer.
+/// when the Central refused or did not answer. A tap opens the sending sheet
+/// ([onTap]): the Central and each device, with its marks.
 class LimitStatusLine extends StatelessWidget {
-  const LimitStatusLine({super.key, required this.status});
+  const LimitStatusLine({super.key, required this.status, required this.onTap});
 
   final LimitSaveStatus status;
+  final VoidCallback onTap;
 
   static const keyText = ValueKey('limit-status-text');
 
@@ -266,23 +268,40 @@ class LimitStatusLine extends StatelessWidget {
     }
     return Semantics(
       liveRegion: true,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          SizedBox(width: 18, child: Center(child: mark)),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              status.text(),
-              key: keyText,
-              style: TextStyle(
-                color: color,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
+      button: true,
+      child: Material(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(width: 18, child: Center(child: mark)),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      status.text(),
+                      key: keyText,
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.chevron_right_rounded, size: 20, color: color),
+                ],
               ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }

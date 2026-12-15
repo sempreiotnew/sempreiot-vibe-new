@@ -158,7 +158,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('a limit crossed: it breathes, soft — never gone, never red',
+    testWidgets('a limit crossed: it breathes — never gone, never red',
         (tester) async {
       await pump(
           tester, DeviceAvatar(node: node(limits: safrLimitWarnTempHigh)));
@@ -230,6 +230,61 @@ void main() {
         await pump(tester, DeviceAvatar(node: n));
         expect(aura, findsNothing);
       }
+    });
+  });
+
+  group('Rede: the icons of what is out, beside the unit', () {
+    Future<List<ReadingKind>> shown(WidgetTester tester, TopologyNode n) async {
+      await pump(
+          tester,
+          Stack(clipBehavior: Clip.none, children: [
+            const SizedBox.square(key: ValueKey('box'), dimension: 46),
+            DeviceLimitIcons(node: n, size: 46),
+          ]));
+      expect(tester.takeException(), isNull);
+      return [
+        for (final k in ReadingKind.values)
+          if (find.byKey(DeviceLimitIcons.keyOf(k)).evaluate().isNotEmpty) k,
+      ];
+    }
+
+    testWidgets('the one that is out, or both; none without an aura',
+        (tester) async {
+      expect(await shown(tester, node()), isEmpty);
+      expect(await shown(tester, node(limits: safrLimitWarnTempHigh)),
+          [ReadingKind.temperature]);
+      expect(await shown(tester, node(limits: safrLimitWarnHumLow)),
+          [ReadingKind.humidity]);
+      expect(
+          await shown(tester,
+              node(limits: safrLimitWarnTempLow | safrLimitWarnHumHigh)),
+          ReadingKind.values);
+      expect([
+        for (final w in tester
+            .widgetList<ReadingStatusIcon>(find.byType(ReadingStatusIcon)))
+          w.level,
+      ], [
+        ReadingLevel.low,
+        ReadingLevel.high
+      ]);
+      // Side by side, beside the picture and level with it.
+      final box = tester.getRect(find.byKey(const ValueKey('box')));
+      final temp = tester
+          .getRect(find.byKey(DeviceLimitIcons.keyOf(ReadingKind.temperature)));
+      final hum = tester
+          .getRect(find.byKey(DeviceLimitIcons.keyOf(ReadingKind.humidity)));
+      expect(temp.right, lessThan(hum.left));
+      expect(hum.right, lessThanOrEqualTo(box.left));
+      expect(temp.center.dy, moreOrLessEquals(box.center.dy));
+      expect(hum.center.dy, moreOrLessEquals(box.center.dy));
+    });
+
+    test('four of them fit between two units of a row of the tree', () {
+      // A unit every 116 at least, each picture 46 wide.
+      expect(
+          DeviceLimitIcons.widthFor(DeviceLimitIcons.maxIcons, 46) +
+              DeviceLimitIcons.aside,
+          lessThan(116 - 46));
     });
   });
 

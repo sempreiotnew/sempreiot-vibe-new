@@ -51,8 +51,12 @@ detector (that is `SIOT-HEAT-01`, a later row, same image).
 
 ## 4. Behaviour today (inherited from the leaf image)
 
-Everything in `leaf.md` §4 with the **mock sensor backend** (`components/platform/siot_sensor`,
-`CONFIG_SIOT_SENSOR_MOCK`): smoke raw 120 (clean air), 25.0 °C, 45 % humidity, battery 100 %. The test
+Everything in `leaf.md` §4. **Since 2026-12-10 the battery image is built with the real sensor backend**
+(`CONFIG_SIOT_SENSOR_MOCK=n` in `apps/leaf/sdkconfig.defaults`): temperature and humidity come from the
+HDC2080 when the unit has one and are **not reported** when it has none; smoke and the battery percentage
+are not read yet and are sent as not available. Until then the image used the mock backend
+(`components/platform/siot_sensor`), which invented smoke raw 120, 25.0 °C, 45 % and battery 100 % on
+every unit, sensor or not. The test
 button is the walk test / survey; **double tap = bench ALARM** stands in for smoke.
 
 ## 5. Planned behaviour — the sensing phase (reference row 5.5)

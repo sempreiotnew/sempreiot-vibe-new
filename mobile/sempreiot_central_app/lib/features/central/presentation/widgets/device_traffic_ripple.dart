@@ -136,7 +136,7 @@ class DeviceAlarmRipple extends ConsumerWidget {
       top: (diameter - extent) / 2,
       child: CommandRipple(
         key: ValueKey('alarm-ripple-${node.mac}'),
-        color: AppColors.error,
+        color: alarmRingColor,
         diameter: diameter,
         repeat: true,
       ),

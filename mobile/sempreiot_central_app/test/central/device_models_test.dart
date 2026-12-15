@@ -20,17 +20,21 @@ import 'package:sempreiot_central_app/features/central/presentation/widgets/netw
 /// drag to turn); the siren's alarm; the LED always shown.
 void main() {
   group('device model registry', () {
-    test('every model maps catalogue products of one family', () {
+    test('every model maps catalogue products; a fallback is of its own family',
+        () {
       expect(deviceModelSpecs, isNotEmpty);
       for (final spec in deviceModelSpecs) {
-        for (final code in spec.productCodes) {
-          final p = SafrProduct.fromCode(code)!;
+        final products = [
+          for (final code in spec.productCodes) SafrProduct.fromCode(code)!,
+        ];
+        for (final p in products) {
           expect(p.isKnown, isTrue, reason: '${spec.slug}: ${p.codeHex}');
-          if (spec.familyFallback != null) {
-            expect(p.family, spec.familyFallback,
-                reason: '${spec.slug}: ${p.codeHex} is not a '
-                    '${spec.familyFallback!.name}');
-          }
+        }
+        // Products of two families may look the same (the battery and the
+        // AC smoke detector), but a stand-in has one of its own family.
+        if (spec.familyFallback != null && products.isNotEmpty) {
+          expect(products.map((p) => p.family), contains(spec.familyFallback),
+              reason: spec.slug);
         }
       }
     });
@@ -129,6 +133,8 @@ void main() {
       expect(slug(0x0201), 'siren');
       expect(slug(0x0202), 'push_button'); // manual call point
       expect(slug(0x0301, isLeaf: true), 'smoke_detector');
+      // The AC smoke detector has the battery one's case.
+      expect(slug(0x0205), 'smoke_detector');
     });
 
     test('a leaf without a model of its own gets the leaf fallback', () {

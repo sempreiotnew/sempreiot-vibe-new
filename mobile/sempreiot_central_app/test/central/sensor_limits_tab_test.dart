@@ -479,6 +479,70 @@ void main() {
       expect(status(), startsWith('Confirmado pela Central e pelo detector'));
     });
 
+    Future<void> openStatus(WidgetTester tester) async {
+      await reveal(tester, find.byType(LimitStatusLine));
+      await tester.tap(find.byType(LimitStatusLine));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    String central(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(LimitSendSheet.keyCentralText)).data!;
+
+    testWidgets('the Central has its row: it confirms first', (tester) async {
+      await pump(tester, const Size(1280, 800), nodes: zone(rackPending: true));
+      final c = await saveZone(tester);
+      expect(central(tester), isNot(contains('confirmou')));
+      await tableBack(tester, c);
+      expect(central(tester), 'a Central confirmou');
+    });
+
+    testWidgets(
+        'the status line opens the sheet: a save of now is followed on, and '
+        'closes it; confirmed already, it stays to be read', (tester) async {
+      await pump(tester, const Size(1280, 800), nodes: zone(rackPending: true));
+      final c = await saveZone(tester);
+      await tableBack(tester, c);
+      await tester.tap(find.byTooltip('Fechar'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+
+      await openStatus(tester);
+      expect(central(tester), 'a Central confirmou');
+      expect(mark(tester, rack), Icons.done_rounded);
+      confirms(c, rack, zone(rackPending: false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(LimitSendSheet), findsNothing);
+
+      await openStatus(tester);
+      expect(mark(tester, rack), Icons.done_all_rounded);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.byType(LimitSendSheet), findsOneWidget);
+    });
+
+    testWidgets('no save of this session: what the devices say, nothing sent',
+        (tester) async {
+      await pump(tester, const Size(1280, 800),
+          nodes: zone(rackPending: false, leafPending: true));
+      await open(tester, find.byKey(SensorLimitsTab.zoneKey(1)));
+      final c = ProviderScope.containerOf(
+          tester.element(find.byKey(SensorLimitsTab.keySave)));
+      c.read(table.notifier).state = LimitTable(rev: 2, zones: {
+        1: const SafrLimitValues.off().copyWith(tempOn: true),
+      });
+      await tester.pump(const Duration(milliseconds: 20));
+      await openStatus(tester);
+      expect(mark(tester, rack), Icons.done_all_rounded);
+      expect(mark(tester, leafMac), Icons.done_rounded);
+      await wait(tester, const Duration(minutes: 5));
+      expect(link.sent, isEmpty);
+      expect(mark(tester, leafMac), Icons.done_rounded);
+      expect(find.byKey(LimitSendSheet.keyRetry), findsNothing);
+    });
+
     for (final s in sizes.entries) {
       testWidgets('laid out without overflow — ${s.key}', (tester) async {
         await pump(tester, s.value,

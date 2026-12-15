@@ -219,6 +219,7 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
         onOpenUnit: (mac) => setState(() => _pick = _Pick.unit(mac)),
         onChanged: (v) => setState(() => _drafts[target] = v),
         onSave: () => _save(target),
+        onStatus: () => _openStatus(target),
       );
     }
 
@@ -267,6 +268,7 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
           : null,
       onChanged: (v) => setState(() => _drafts[target] = v),
       onSave: () => _save(target),
+      onStatus: () => _openStatus(target),
     );
   }
 
@@ -344,33 +346,55 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
     final sending = send().whenComplete(() {
       if (mounted) setState(() => _busy = false);
     });
+    await _follow(target, onRetry: () async {
+      await send();
+    });
+    await sending;
+  }
+
+  /// The status line: the same sheet, where the save stands now. A save of
+  /// this session goes on being followed; with none it only shows what the
+  /// Central and the devices say.
+  Future<void> _openStatus(LimitTarget target) => _follow(
+        target,
+        onRetry: () async {
+          final save = ref.read(limitSaveProvider)[target];
+          if (save == null) return;
+          final role = await _role();
+          if (role == null || !mounted) return;
+          final saves = ref.read(limitSaveProvider.notifier);
+          final values = save.values;
+          await (values == null
+              ? saves.remove(target, role)
+              : saves.save(target, values, role));
+        },
+      );
+
+  Future<void> _follow(LimitTarget target,
+      {required Future<void> Function() onRetry}) async {
     final allConfirmed = await showLimitSendSheet(
       context,
       target: target,
       title: _targetTitle(target),
-      onRetry: () async {
-        await send();
-      },
+      onRetry: onRetry,
       onResend: () async {
         final r = await ref.read(limitSaveProvider.notifier).resend(target);
         return r?.ok ?? true;
       },
     );
-    if (allConfirmed) {
-      final n = ref
-          .read(limitUnitsProvider(target))
-          .where((u) => u.boardState != null)
-          .length;
-      _notice(
-        n == 0
-            ? 'Limites confirmados pela Central.'
-            : n == 1
-                ? 'Limites confirmados pela Central e pelo dispositivo.'
-                : 'Limites confirmados pela Central e pelos $n dispositivos.',
-        AppNoticeKind.success,
-      );
-    }
-    await sending;
+    if (!allConfirmed || !mounted) return;
+    final n = ref
+        .read(limitUnitsProvider(target))
+        .where((u) => u.boardState != null)
+        .length;
+    _notice(
+      n == 0
+          ? 'Limites confirmados pela Central.'
+          : n == 1
+              ? 'Limites confirmados pela Central e pelo dispositivo.'
+              : 'Limites confirmados pela Central e pelos $n dispositivos.',
+      AppNoticeKind.success,
+    );
   }
 
   /// "Voltar ao padrão da zona": an own entry the Central holds is deleted
@@ -910,6 +934,7 @@ class _Editor extends StatelessWidget {
     required this.chartNode,
     required this.onChanged,
     required this.onSave,
+    required this.onStatus,
     this.hasTemp = true,
     this.hasHumidity = true,
     this.action,
@@ -938,6 +963,9 @@ class _Editor extends StatelessWidget {
   final TopologyNode? chartNode;
   final ValueChanged<SafrLimitValues> onChanged;
   final VoidCallback onSave;
+
+  /// The status line: the sending sheet, as it stands.
+  final VoidCallback onStatus;
 
   /// The unit has the sensor (a zone: always true).
   final bool hasTemp;
@@ -1040,7 +1068,7 @@ class _Editor extends StatelessWidget {
             if (status case final s?)
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 520),
-                child: LimitStatusLine(status: s),
+                child: LimitStatusLine(status: s, onTap: onStatus),
               ),
             FilledButton.icon(
               key: SensorLimitsTab.keySave,

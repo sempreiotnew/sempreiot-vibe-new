@@ -99,7 +99,7 @@ class DeviceAvatar extends StatelessWidget {
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        // A limit of its readings is crossed: the soft aura, behind it.
+        // A limit of its readings is crossed: the aura, behind it.
         if (DeviceLimitAura.levelFor(node) != null)
           DeviceLimitAura(node: node, size: diameter),
         // Outer ring + inner avatar (double-ring look)
@@ -450,7 +450,7 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          // A limit of its readings is crossed: the soft aura, behind it.
+          // A limit of its readings is crossed: the aura, behind it.
           if (DeviceLimitAura.levelFor(node) != null)
             DeviceLimitAura(node: node, size: size),
           Positioned.fill(
