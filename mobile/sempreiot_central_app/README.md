@@ -289,6 +289,7 @@ flutter run -d 98cc396d \
  
 
  ### NEW
+S3024C508203905
 
  flutter run -d S3024C508200790 --dart-define=APP_MODE=central --dart-define='FACTORY={"info":{"name":"Central Major Basilio","firmware_version":"1.0.0","subId":"54382448-7061-7082-2a05-51631e565668","old_subId":"","created_at":"2026-10-26","updated_at":"2026-10-26"},"credentials":{"pin":"428412","unlock_pin":"123456","root":"admin","password":"Teste@123","level_pins":{"LEVEL_1":"111111","LEVEL_2":"222222","LEVEL_3":"333333","LEVEL_4":"444444"}},"iot":{"iot_client_id":"central-999@sempreiot.com","iot_password":"T6mjSB7bHj73JD-A7^9="}}'
 

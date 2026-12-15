@@ -278,47 +278,25 @@ class RuleMap extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final live = [
-      for (final r in rows)
-        if (r.rule.enabled) r,
-    ];
-    RuleUnit? unitOf(String mac) {
-      for (final u in units) {
-        if (u.mac == mac) return u;
-      }
-      return null;
-    }
-
     final shown = [
       for (final n in nodes)
         if (!n.retired) n,
     ];
     final sel = shown.where((n) => n.mac == selectedMac).firstOrNull ??
         shown.firstOrNull;
-    final selUnit = sel == null ? null : unitOf(sel.mac);
+    final selUnit =
+        sel == null ? null : units.where((u) => u.mac == sel.mac).firstOrNull;
 
     // What the picked unit triggers, and who triggers it.
-    final triggers = <String, List<String>>{};
-    final triggeredBy = <String, List<String>>{};
-    if (selUnit != null) {
-      for (final r in live) {
-        final se = r.rule.conditioned ? ' · SE' : '';
-        if (ruleCauseHits(r.rule, selUnit)) {
-          for (final out in r.outputs) {
-            (triggers[out.mac] ??= []).add(
-                '${r.action?.shortName ?? 'ação apagada'} · R${r.number}$se');
-          }
-        }
-        if (r.outputs.any((u) => u.mac == selUnit.mac)) {
-          for (final u in units) {
-            if (ruleCauseHits(r.rule, u)) {
-              (triggeredBy[u.mac] ??= [])
-                  .add('${ruleCauseShort(r.rule)} · R${r.number}$se');
-            }
-          }
-        }
-      }
-    }
+    final links = sel == null ? null : unitLinks(rows, units, sel.mac);
+    final triggers = {
+      for (final e in (links?.triggers ?? const {}).entries)
+        e.key: [for (final l in e.value) l.short],
+    };
+    final triggeredBy = {
+      for (final e in (links?.triggeredBy ?? const {}).entries)
+        e.key: [for (final l in e.value) l.short],
+    };
 
     Widget tile(TopologyNode n) {
       final picked = n.mac == sel?.mac;

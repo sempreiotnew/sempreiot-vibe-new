@@ -1,4 +1,3 @@
-import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +11,7 @@ import '../../application/central_mirror_viewer.dart';
 import '../../application/credentials_admin_provider.dart';
 import '../../application/device_labels_provider.dart';
 import '../../application/safr_downlink_provider.dart';
+import '../../application/setup_save_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import '../widgets/device_avatar.dart';
@@ -19,6 +19,7 @@ import '../../domain/readings/temp_reading.dart';
 import '../widgets/device_detail_widgets.dart';
 import '../widgets/device_temp_widgets.dart';
 import '../widgets/editor_gate.dart';
+import '../widgets/table_send_sheet.dart';
 import '../../../../shared/widgets/app_notice.dart';
 
 /// Dispositivo — everything the tablet knows about one device (identity,
@@ -442,9 +443,8 @@ class _DeviceSettingsScreenState extends ConsumerState<DeviceSettingsScreen> {
   }
 
   Future<void> _rename(TopologyNode node) async {
-    // Lifecycle §5 H: SET_DEVICE to the board (which relays to the unit and
-    // keeps it pending while the unit is away). Without a v3.2 board the row
-    // is edited on this tablet only.
+    // Lifecycle §5 H: SET_DEVICE to the board, which relays it to the unit
+    // and keeps it pending while the unit is away.
     final role = await _gate('renomear este dispositivo');
     if (role == null || !mounted) return;
     final nameCtrl = TextEditingController(text: node.name ?? '');
@@ -479,20 +479,51 @@ class _DeviceSettingsScreenState extends ConsumerState<DeviceSettingsScreen> {
     if (ok != true) return;
     final name = nameCtrl.text.trim();
     if (name.isEmpty) return;
-    final db = ref.read(appDatabaseProvider);
-    final result =
-        await ref.read(safrDownlinkProvider).sendSetDevice(node.mac, name);
-    await (db.update(db.meshDevices)..where((t) => t.mac.equals(node.mac)))
-        .write(MeshDevicesCompanion(name: Value(name)));
-    await db.addAudit(
-        role.auditName,
-        result.ok ? 'device_rename' : 'device_rename_local',
-        {'mac': node.mac, 'name': name, 'board_ok': result.ok});
-    _show(
-        result.ok
-            ? 'Nome enviado à placa.'
-            : 'Salvo só neste tablet — ${result.message}',
-        result.ok);
+    if (safrNameTooLong(name)) {
+      _show(safrNameTooLongText, false);
+      return;
+    }
+    final confirmed = await _send(
+      node,
+      title: 'Renomeando o dispositivo',
+      rowTitle: name,
+      note: 'O nome fica na Central, que o envia ao dispositivo. Se ele '
+          'estiver sem comunicação, ele o recebe quando voltar.',
+      what: SetupWhat.name,
+      send: (saves) => saves.rename(node.mac, name, role),
+    );
+    if (confirmed) _show('Nome confirmado pela Central.', true);
+  }
+
+  /// The sheet of every change sent to the Central: one check when it took
+  /// it, two when its own table came back holding it. True = confirmed.
+  Future<bool> _send(
+    TopologyNode node, {
+    required String title,
+    required String note,
+    required SetupWhat what,
+    required Future<LifecycleResult> Function(SetupSaveController) send,
+    String? rowTitle,
+    bool deleting = false,
+  }) async {
+    if (!mounted) return false;
+    final saves = ref.read(setupSaveProvider.notifier);
+    final confirmed = await showTableSendSheet(
+      context,
+      title: title,
+      note: note,
+      saves: setupSaveProvider,
+      items: [
+        TableSendItem(
+          id: SetupKey.unit(what, node.mac),
+          title: rowTitle ?? deviceDisplayName(node),
+          deleting: deleting,
+          node: node,
+          send: () => send(saves),
+        ),
+      ],
+    );
+    return confirmed && mounted;
   }
 
   /// Protocol §14.1: the unit's zone and endereçamento are ids in the
@@ -558,58 +589,48 @@ class _DeviceSettingsScreenState extends ConsumerState<DeviceSettingsScreen> {
       ),
     );
     if (ok != true || !mounted) return;
-    final db = ref.read(appDatabaseProvider);
-    final result = await ref
-        .read(safrDownlinkProvider)
-        .sendSetDeviceIds(node.mac, zoneId, addressId);
-    if (result.ok) {
-      await (db.update(db.meshDevices)..where((t) => t.mac.equals(node.mac)))
-          .write(MeshDevicesCompanion(
-              zoneId: Value(zoneId), addressId: Value(addressId)));
+    final confirmed = await _send(
+      node,
+      title: 'Enviando zona e endereçamento',
+      note: placeSendNote,
+      what: SetupWhat.place,
+      send: (saves) => saves.place(node.mac, zoneId, addressId, role),
+    );
+    if (confirmed) {
+      _show('Zona e endereçamento confirmados pela Central.', true);
     }
-    await db.addAudit(role.auditName, 'device_labels', {
-      'mac': node.mac,
-      'zone_id': zoneId,
-      'address_id': addressId,
-      'board_ok': result.ok,
-    });
-    _show(result.ok ? 'Confirmado pela placa.' : result.message, result.ok);
   }
 
   Future<void> _retire(TopologyNode node) async {
     final role = await _gate('aposentar este dispositivo');
     if (role == null) return;
-    final r = await ref.read(safrDownlinkProvider).sendRetireDevice(node.mac);
-    await ref.read(appDatabaseProvider).addAudit(
-        role.auditName, 'device_retire', {'mac': node.mac, 'ok': r.ok});
-    if (r.ok) ref.read(safrDownlinkProvider).sendGetDeviceTable();
-    _show(r.message, r.ok);
+    final confirmed = await _send(
+      node,
+      title: 'Aposentando o dispositivo',
+      note: 'A Central passa a ignorar este dispositivo. Nada é enviado a ele.',
+      what: SetupWhat.retired,
+      send: (saves) => saves.retire(node.mac, role),
+    );
+    if (confirmed) _show('Aposentado: confirmado pela Central.', true);
   }
 
   Future<void> _unretire(TopologyNode node) async {
     final role = await _gate('reativar este dispositivo');
     if (role == null) return;
-    final r = await ref.read(safrDownlinkProvider).sendUnretireDevice(node.mac);
-    await ref.read(appDatabaseProvider).addAudit(
-        role.auditName, 'device_unretire', {'mac': node.mac, 'ok': r.ok});
-    if (r.ok) ref.read(safrDownlinkProvider).sendGetDeviceTable();
-    _show(r.message, r.ok);
+    final confirmed = await _send(
+      node,
+      title: 'Reativando o dispositivo',
+      note: 'A Central volta a aceitar este dispositivo. Nada é enviado a ele.',
+      what: SetupWhat.retired,
+      send: (saves) => saves.unretire(node.mac, role),
+    );
+    if (confirmed) _show('Reativado: confirmado pela Central.', true);
   }
 
   Future<void> _forget(TopologyNode node) async {
     final role = await _gate('esquecer este dispositivo');
     if (role == null) return;
-    final r = await ref.read(safrDownlinkProvider).sendForgetDevice(node.mac);
-    await ref.read(appDatabaseProvider).addAudit(
-        role.auditName, 'device_forget', {'mac': node.mac, 'ok': r.ok});
-    if (r.ok) {
-      final db = ref.read(appDatabaseProvider);
-      await (db.delete(db.meshDevices)..where((t) => t.mac.equals(node.mac)))
-          .go();
-      if (mounted) Navigator.pop(context);
-      return;
-    }
-    _show(r.message, r.ok);
+    await _removeFromInstallation(node, role);
   }
 
   /// "Apagar da placa" (lifecycle §5 G, reworked 2026-10-29). A unit the
@@ -726,73 +747,58 @@ class _DeviceSettingsScreenState extends ConsumerState<DeviceSettingsScreen> {
       case _EraseChoice.eraseNow || _EraseChoice.eraseWhenHeard:
         break;
     }
-    final downlink = ref.read(safrDownlinkProvider);
-    final r = await downlink.sendDecommission(node.mac);
-    await ref.read(appDatabaseProvider).addAudit(
-        role.auditName, 'device_decommission', {'mac': node.mac, 'ok': r.ok});
-    if (!r.ok) {
-      _show(r.message, false);
-      return;
-    }
     if (choice == _EraseChoice.eraseWhenHeard) {
-      downlink.sendGetDeviceTable();
-      _show(
-          node.isLeaf
-              ? 'Enviado. A placa apaga o dispositivo no próximo despertar; '
-                  'depois, "Esquecer" remove o registro.'
-              : 'Enviado. A placa apaga o dispositivo quando ele voltar a '
-                  'falar; depois, "Esquecer" remove o registro.',
-          true);
+      final confirmed = await _send(
+        node,
+        title: 'Apagar quando falar',
+        note: node.isLeaf
+            ? 'A Central apaga o dispositivo no próximo despertar dele; '
+                'depois, "Esquecer" remove o registro.'
+            : 'A Central apaga o dispositivo quando ele voltar a falar; '
+                'depois, "Esquecer" remove o registro.',
+        what: SetupWhat.retired,
+        send: (saves) => saves.eraseWhenHeard(node.mac, role),
+      );
+      if (confirmed) {
+        _show('A Central apaga o dispositivo quando ele falar.', true);
+      }
       return;
     }
     // The unit erases itself ~300 ms after the relayed command and reboots;
     // the board already holds it retired. Then it leaves the installation.
     // If the command never reached it, it keeps the code and comes back as
     // a newly discovered unit — visible, so the operator tries again.
-    _show('Enviado. O dispositivo apaga a configuração e sai da instalação…',
-        true);
-    await Future<void>.delayed(const Duration(seconds: 3));
-    if (!mounted) return;
-    await _removeFromInstallation(node, role, retireFirst: false);
+    await _removeFromInstallation(node, role, erase: true);
   }
 
-  /// Removes [node] from the installation: retires it on the board (unless
-  /// [retireFirst] is false because it already is), deletes its record
-  /// there (`FORGET_DEVICE`) and this tablet's row. A row the board never
-  /// held (tablet-only) is just dropped here. The mirror publishes the map
-  /// on the row's disappearance: the connected phones drop it too.
+  /// Removes [node] from the installation ([SetupSaveController.remove]).
+  /// A row the board never held (tablet-only) is just dropped here: there
+  /// is nothing to send. The mirror publishes the map on the row's
+  /// disappearance: the connected phones drop it too.
   Future<void> _removeFromInstallation(TopologyNode node, EditorRole role,
-      {bool retireFirst = true}) async {
-    final downlink = ref.read(safrDownlinkProvider);
-    final db = ref.read(appDatabaseProvider);
-    var boardOk = node.boardState == null;
-    if (!boardOk) {
-      if (retireFirst && !node.retired) {
-        final retire = await downlink.sendRetireDevice(node.mac);
-        if (!retire.ok) {
-          _show(
-              'A placa não aposentou o dispositivo: ${retire.message}', false);
-          return;
-        }
-      }
-      final forget = await downlink.sendForgetDevice(node.mac);
-      boardOk = forget.ok;
-      if (!boardOk) {
-        _show('A placa não removeu o registro: ${forget.message}', false);
-        return;
-      }
+      {bool erase = false}) async {
+    if (node.boardState == null && !erase) {
+      final db = ref.read(appDatabaseProvider);
+      await db.addAudit(role.auditName, 'device_remove', {'mac': node.mac});
+      await (db.delete(db.meshDevices)..where((t) => t.mac.equals(node.mac)))
+          .go();
+    } else {
+      final confirmed = await _send(
+        node,
+        title: 'Removendo o dispositivo',
+        note: erase
+            ? 'O dispositivo apaga a própria configuração e volta ao modo de '
+                'instalação; depois a Central esquece o registro dele.'
+            : 'A Central apaga o registro deste dispositivo. Nada é enviado '
+                'a ele.',
+        what: SetupWhat.record,
+        deleting: true,
+        send: (saves) => saves.remove(node.mac, role, erase: erase),
+      );
+      if (!confirmed) return;
     }
-    await db.addAudit(role.auditName, 'device_remove',
-        {'mac': node.mac, 'board': node.boardState != null});
-    await (db.delete(db.meshDevices)..where((t) => t.mac.equals(node.mac)))
-        .go();
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(appNotice(
-        '${deviceDisplayName(node)} removido da instalação.',
-        kind: AppNoticeKind.success,
-      ));
+    _show('${deviceDisplayName(node)} removido da instalação.', true);
     Navigator.pop(context);
   }
 }

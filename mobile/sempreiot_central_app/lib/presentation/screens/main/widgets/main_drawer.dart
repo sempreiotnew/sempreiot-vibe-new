@@ -168,7 +168,7 @@ class MainDrawer extends ConsumerWidget {
                       // limits (§15).
                       _DrawerItem(
                         icon: Icons.tune_rounded,
-                        label: 'Configuração do sistema',
+                        label: 'Automação',
                         onTap: () {
                           Navigator.pop(context);
                           Navigator.of(context).push(

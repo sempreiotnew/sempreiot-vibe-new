@@ -63,6 +63,15 @@ bool hasStateDevices(WidgetRef ref, String? centralId) {
   return view.alarms > 0 || view.troubleList.isNotEmpty;
 }
 
+/// "Temperatura alta"; with both readings out, "Temp. alta · Umidade baixa"
+/// — what a tile's width can hold.
+String _limitWords(int limitWarnings) {
+  final words = limitWarningList(limitWarnings);
+  return words.length < 2
+      ? words.join()
+      : words.join(' · ').replaceAll('Temperatura', 'Temp.');
+}
+
 /// A unit that needs attention: as Rede draws it, and why. A central on an
 /// older app says a name only: an icon and the name.
 class TroubleDeviceTile extends StatelessWidget {
@@ -75,12 +84,14 @@ class TroubleDeviceTile extends StatelessWidget {
     final mac = trouble.mac;
     final battery = trouble.why == MirrorTrouble.battery;
     final wet = trouble.why == MirrorTrouble.wet;
+    final limit = trouble.why == MirrorTrouble.limit;
     final why = Text(
-      wet
-          ? sensorWetWords
-          : battery
-              ? 'bateria baixa'
-              : 'sem comunicação',
+      switch (trouble.why) {
+        MirrorTrouble.wet => sensorWetWords,
+        MirrorTrouble.battery => 'bateria baixa',
+        MirrorTrouble.limit => _limitWords(trouble.limitWarnings),
+        _ => 'sem comunicação',
+      },
       maxLines: 1,
       style: const TextStyle(
         color: AppColors.warning,
@@ -103,11 +114,12 @@ class TroubleDeviceTile extends StatelessWidget {
             SizedBox(
               height: DeviceStateTile.avatar,
               child: Icon(
-                wet
-                    ? Icons.water_drop_outlined
-                    : battery
-                        ? Icons.battery_alert_rounded
-                        : Icons.sensors_off_rounded,
+                switch (trouble.why) {
+                  MirrorTrouble.wet => Icons.water_drop_outlined,
+                  MirrorTrouble.battery => Icons.battery_alert_rounded,
+                  MirrorTrouble.limit => Icons.thermostat_rounded,
+                  _ => Icons.sensors_off_rounded,
+                },
                 color: AppColors.warning,
                 size: 30,
               ),
@@ -139,9 +151,10 @@ class TroubleDeviceTile extends StatelessWidget {
         productCode: trouble.productCode,
         leaf: trouble.leaf,
         batteryPct: trouble.batteryPct,
-        // Listed for its battery or its wet sensor: it answers. Otherwise
-        // it is not heard.
-        online: battery || wet,
+        // Listed for its battery, its wet sensor or its readings: it
+        // answers. Otherwise it is not heard.
+        online: battery || wet || limit,
+        limitWarnings: trouble.limitWarnings,
       ),
       accent: AppColors.warning,
       status: why,

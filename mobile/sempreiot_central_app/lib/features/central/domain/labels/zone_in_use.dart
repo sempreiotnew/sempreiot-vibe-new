@@ -2,7 +2,8 @@ import '../limits/sensor_limits.dart';
 import '../rules/cause_rules.dart';
 
 /// Why the Central refuses to delete a zone (protocol §7.6 DEL_LABEL,
-/// `DETAIL 0x08` in use), in the installer's words. The Central answers
+/// `DETAIL 0x08` in use), in the installer's words — what
+/// follows "a Central recusou:". The Central answers
 /// with one code for three reasons; the tablet holds the same tables and
 /// says which one it is:
 ///
@@ -24,18 +25,17 @@ String zoneInUseWords({
   final reasons = <String>[
     // An entry with both pairs off limits nothing and holds nothing.
     if (limits.zones[zoneId]?.isOff == false)
-      'ainda tem limites de sensor (Configuração do sistema › Limites)',
+      'ainda tem limites de sensor (Automação › Limites)',
     if (rules.rules.any((r) =>
         (r.cause.isZone && r.cause.zoneId == zoneId) ||
         r.effects.any((e) => e.isZone && e.zoneId == zoneId)))
-      'uma regra ainda usa esta zona (Configuração do sistema › O que acontece)',
+      'uma regra ainda usa esta zona (Automação › O que acontece)',
     if (unitsShown > 0)
       'ainda está em $unitsShown dispositivo${unitsShown == 1 ? '' : 's'}',
   ];
   if (reasons.isEmpty) {
-    return 'A Central ainda tem um dispositivo em "$zoneName" que este '
-        'tablet não mostra. Em Rede, toque em "Sincronizar com a placa" e '
-        'tire-o da zona.';
+    return 'ainda há um dispositivo em "$zoneName" que este tablet não '
+        'mostra. Em Rede, toque em "Sincronizar com a placa" e tire-o da zona';
   }
-  return 'A Central não apagou "$zoneName": ${reasons.join('; ')}.';
+  return reasons.join('; ');
 }

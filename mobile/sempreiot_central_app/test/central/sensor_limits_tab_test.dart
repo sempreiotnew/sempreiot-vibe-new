@@ -24,7 +24,7 @@ import 'package:sempreiot_central_app/features/central/presentation/widgets/limi
 import 'package:sempreiot_central_app/features/central/presentation/widgets/sensor_limit_widgets.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/sensor_limits_tab.dart';
 
-/// "Configuração do sistema" → "Limites dos sensores" (phase 4 brief §9.4,
+/// "Automação" → "Limites dos sensores" (phase 4 brief §9.4,
 /// protocol §15): laid out in both orientations at phone and tablet sizes,
 /// "Salvar na Central" sends SET_LIMIT, and the status line follows what
 /// came back — never ahead of it.
@@ -154,7 +154,7 @@ void main() {
     testWidgets('laid out without overflow — ${s.key}', (tester) async {
       await pump(tester, s.value);
       expect(tester.takeException(), isNull);
-      expect(find.text('Configuração do sistema'), findsOneWidget);
+      expect(find.text('Automação'), findsOneWidget);
       expect(find.text('Sala de servidores'), findsWidgets);
       // The tab is the list only: no editor until a zone or a unit is open.
       expect(find.byKey(SensorLimitsTab.keySave), findsNothing);
@@ -193,14 +193,18 @@ void main() {
       // Four tabs scroll on a phone: bring the first one back into view.
       await reveal(tester, find.text('Zonas').first);
       await tester.tap(find.text('Zonas').first);
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
+      // Zonas draws the devices' models, which never stop moving: fixed
+      // waits, not "until nothing moves".
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 500));
       expect(tester.takeException(), isNull);
       expect(find.text('Nova zona'), findsOneWidget);
 
-      // A zone opens in place: every device with its tick, on this screen.
+      // "Escolher dispositivos" lists every device with its tick, in the
+      // zone's own box.
       expect(find.byType(Checkbox), findsNothing);
-      await reveal(tester, find.textContaining('toque para escolher').first);
-      await tester.tap(find.textContaining('toque para escolher').first);
+      await reveal(tester, find.byTooltip('Escolher dispositivos').first);
+      await tester.tap(find.byTooltip('Escolher dispositivos').first);
       await tester.pump(const Duration(milliseconds: 50));
       expect(tester.takeException(), isNull);
       expect(find.byType(Checkbox), findsWidgets);

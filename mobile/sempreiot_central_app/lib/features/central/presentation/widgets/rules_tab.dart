@@ -113,6 +113,13 @@ class _RulesTabState extends ConsumerState<RulesTab>
 
   /// The canvas alone on the whole screen; a rule tapped there comes back
   /// as the route's result and opens here.
+  /// A finger on the canvas holds the page and the tabs still. Said after
+  /// the pointer event is done: the canvas may be going away under it.
+  void _canvasTouch(bool down) => Future.microtask(() {
+        if (!mounted) return;
+        ref.read(ruleCanvasTouchProvider.notifier).state = down;
+      });
+
   Future<void> _openFlowFullScreen() async {
     final id = await Navigator.of(context).push<int>(
       MaterialPageRoute(builder: (_) => const RuleFlowFullScreen()),
@@ -219,11 +226,32 @@ class _RulesTabState extends ConsumerState<RulesTab>
     final role = await editorRole(_what);
     if (role == null || !mounted) return;
     _putDraft(row.rule.copyWith(enabled: on));
-    final r = await ref
-        .read(ruleSaveProvider.notifier)
-        .save(stored.copyWith(enabled: on), role);
+    setState(() => _busy = true);
+    final confirmed = await showTableSendSheet(
+      context,
+      title: on ? 'Ligando a regra' : 'Desligando a regra',
+      note: _sheetNote,
+      saves: ruleSaveProvider,
+      items: [
+        TableSendItem(
+          id: row.id,
+          title: row.oneLine,
+          send: () => ref
+              .read(ruleSaveProvider.notifier)
+              .save(stored.copyWith(enabled: on), role),
+        ),
+      ],
+    );
     if (!mounted) return;
-    failureNotice(r, words: tableRefusalWords);
+    setState(() => _busy = false);
+    if (confirmed) {
+      notice(
+        on
+            ? 'Regra ligada: confirmado pela Central.'
+            : 'Regra desligada: confirmado pela Central.',
+        AppNoticeKind.success,
+      );
+    }
   }
 
   Future<void> _delete(RuleRow row) async {
@@ -287,14 +315,10 @@ class _RulesTabState extends ConsumerState<RulesTab>
     final blocked = ref.watch(configWriteBlockProvider);
     final warningNow = ref.watch(limitWarningNowProvider);
     if (!table.known) {
-      return SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: RuleNote(
-          key: RulesTab.keyUnknown,
-          icon: Icons.system_update_alt_rounded,
-          color: AppColors.trouble,
-          child: Text(blocked ?? rulesNeedFirmwareText),
-        ),
+      return RuleTableLoading(
+        key: RulesTab.keyUnknown,
+        what: 'as regras',
+        blocked: ref.watch(configLinkDownProvider),
       );
     }
 
@@ -404,6 +428,9 @@ class _RulesTabState extends ConsumerState<RulesTab>
               zones: zones,
               onPick: _openFromFlow,
               onFullScreen: _openFlowFullScreen,
+              tree: ref.watch(ruleFlowTreeProvider),
+              onTree: (v) => ref.read(ruleFlowTreeProvider.notifier).state = v,
+              onTouch: _canvasTouch,
               // Most of the screen, whatever its shape.
               maxHeight: MediaQuery.sizeOf(context).height * 0.7,
             ),
@@ -531,6 +558,9 @@ class _RulesTabState extends ConsumerState<RulesTab>
       // "Fluxo de Regras" has the whole tab, at any width: no editor.
       if (_view == RulesView.fluxo) {
         return SingleChildScrollView(
+          physics: ref.watch(ruleCanvasTouchProvider)
+              ? const NeverScrollableScrollPhysics()
+              : null,
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           child: list,
         );
@@ -659,6 +689,8 @@ class RuleFlowFullScreen extends ConsumerWidget {
           zones: ref.watch(labelIndexProvider).of(SafrLabelKind.zone),
           onPick: (id) => Navigator.of(context).pop(id),
           onFullScreen: () => Navigator.of(context).pop(),
+          tree: ref.watch(ruleFlowTreeProvider),
+          onTree: (v) => ref.read(ruleFlowTreeProvider.notifier).state = v,
         ),
       ),
     );

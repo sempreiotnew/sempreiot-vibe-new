@@ -8,7 +8,7 @@ import '../../application/serial_link_provider.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import '../widgets/sensor_limits_tab.dart';
 
-/// The "?" of "Configuração do sistema": what used to be tags and notes on
+/// The "?" of "Automação": what used to be tags and notes on
 /// the screen itself — whether the Central answers on the cable, who
 /// unlocked editing, that the internet is never needed, the safety floor
 /// and how to read each view of "O que acontece". Read only.
@@ -45,7 +45,7 @@ class SystemConfigHelpScreen extends ConsumerWidget {
         elevation: 0,
         iconTheme: IconThemeData(color: context.textPrimary),
         title: Text(
-          'Sobre a configuração',
+          'Sobre a automação',
           style: TextStyle(
             color: context.textPrimary,
             fontSize: 18,

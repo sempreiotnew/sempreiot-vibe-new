@@ -11,7 +11,7 @@ import '../widgets/sensor_limits_tab.dart';
 import 'labels_screen.dart';
 import 'system_config_help_screen.dart';
 
-/// "Configuração do sistema" (phase 4 brief §9.4): what the Central keeps
+/// "Automação" (phase 4 brief §9.4): what the Central keeps
 /// and runs — Zonas · O que acontece · Ações · Limites dos sensores, the
 /// mockup's order. Everything goes to the Central over the USB cable;
 /// the internet is never needed. Viewing is open; changing asks for the
@@ -62,7 +62,7 @@ class SystemConfigScreen extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'Configuração do sistema',
+                'Automação',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -82,7 +82,7 @@ class SystemConfigScreen extends ConsumerWidget {
           actions: [
             IconButton(
               key: keyHelp,
-              tooltip: 'Sobre a configuração',
+              tooltip: 'Sobre a automação',
               icon:
                   Icon(Icons.help_outline_rounded, color: context.textPrimary),
               onPressed: () => Navigator.of(context).push(
@@ -113,6 +113,10 @@ class SystemConfigScreen extends ConsumerWidget {
         body: SafeArea(
           top: false,
           child: TabBarView(
+            // A finger on the rules' canvas pans the canvas, not the tabs.
+            physics: ref.watch(ruleCanvasTouchProvider)
+                ? const NeverScrollableScrollPhysics()
+                : null,
             children: [
               const LabelsBody(kind: SafrLabelKind.zone),
               RulesTab(initialRuleId: initialRuleId),

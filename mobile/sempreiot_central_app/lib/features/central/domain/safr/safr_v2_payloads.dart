@@ -1309,6 +1309,13 @@ enum SafrLabelKind {
 /// Longest label name on the wire, bytes of UTF-8.
 const safrLabelNameMaxLen = 32;
 
+/// The limit of a name is in bytes on the wire: an accented letter takes
+/// two. A field counts characters, so this is asked before sending.
+bool safrNameTooLong(String name) =>
+    utf8.encode(name).length > safrLabelNameMaxLen;
+const safrNameTooLongText =
+    'Nome muito longo: use um mais curto (letra com acento conta por duas).';
+
 /// Labels of one kind a board may hold (spec §14.1, v1 caps).
 const safrLabelCap = 64;
 

@@ -23,7 +23,8 @@ import 'topology_provider.dart';
 /// "Needs attention" is what the Rede legend already flags — a unit that is
 /// not heard, or one whose battery is under 20 % — and, since 2026-11-26, a
 /// unit that said its sensor is wet (SENSOR_WET) and has not said it
-/// cleared. What a trouble finally is waits for the product's definition.
+/// cleared. Since 2026-12-15 also a unit whose temperature or humidity is
+/// outside the user's limits: a problem, never an alarm.
 class PanelView {
   const PanelView({
     required this.known,
@@ -324,6 +325,7 @@ final localPanelProvider = Provider<PanelView>((ref) {
         productCode: n.productCode,
         leaf: n.isLeaf,
         batteryPct: n.batteryPct,
+        limitWarnings: n.limitWarnings,
       );
   for (final n in units) {
     if (inAlarm.contains(n.mac)) continue;
@@ -333,6 +335,9 @@ final localPanelProvider = Provider<PanelView>((ref) {
       // The unit's own trouble (SENSOR_WET, protocol §7.1.2): its readings
       // are not to be trusted until it says it cleared.
       troubles.add(trouble(n, MirrorTrouble.wet));
+    } else if (n.limitWarnings != 0) {
+      // High or low, temperature or humidity (protocol §15.6).
+      troubles.add(trouble(n, MirrorTrouble.limit));
     } else if (n.batteryPct != null && n.batteryPct! < panelLowBatteryPct) {
       troubles.add(trouble(n, MirrorTrouble.battery));
     }

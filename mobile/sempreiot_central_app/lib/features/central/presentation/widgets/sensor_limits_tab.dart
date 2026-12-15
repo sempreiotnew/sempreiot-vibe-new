@@ -18,7 +18,7 @@ import 'editor_gate.dart';
 import 'limit_send_sheet.dart';
 import 'sensor_limit_widgets.dart';
 
-/// Who unlocked editing on "Configuração do sistema" (Nível 4 / Master),
+/// Who unlocked editing on "Automação" (Nível 4 / Master),
 /// for as long as the screen is open. Viewing needs nothing.
 final configEditorRoleProvider =
     StateProvider.autoDispose<EditorRole?>((_) => null);

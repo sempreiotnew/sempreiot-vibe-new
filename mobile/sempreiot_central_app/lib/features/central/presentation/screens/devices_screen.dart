@@ -9,6 +9,7 @@ import '../../application/device_labels_provider.dart';
 import '../../application/root_election_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
+import '../../domain/readings/reading_status.dart';
 import '../../domain/readings/temp_reading.dart';
 import '../widgets/device_avatar.dart';
 import '../widgets/device_temp_widgets.dart';
@@ -27,6 +28,10 @@ class DevicesScreen extends ConsumerStatefulWidget {
 
   /// The temperature pill of a unit's card.
   static ValueKey<String> tempPillKey(String mac) => ValueKey('temp-pill-$mac');
+
+  /// The humidity pill, beside it.
+  static ValueKey<String> humidityPillKey(String mac) =>
+      ValueKey('humidity-pill-$mac');
   static ValueKey<String> soundingPillKey(String mac) =>
       ValueKey('device-sounding-$mac');
   static ValueKey<String> limitPillKey(String mac) =>
@@ -139,9 +144,10 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                       gridDelegate:
                           const SliverGridDelegateWithMaxCrossAxisExtent(
                         maxCrossAxisExtent: 180,
-                        // Tall enough for a second line of pills (signal,
-                        // battery and temperature do not fit one line).
-                        mainAxisExtent: 228,
+                        // Tall enough for a name of two lines and three of
+                        // pills: signal and battery, temperature and
+                        // humidity, a crossed limit.
+                        mainAxisExtent: 252,
                         crossAxisSpacing: 12,
                         mainAxisSpacing: 12,
                       ),
@@ -564,20 +570,23 @@ class _CardFooter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Its temperature, when it ever sent one (phase 5 brief §4.6):
-    // neutral, amber while rising, red in a heat alarm, grey when the unit
-    // is not heard. Never the humidity here.
-    final tempState = tempPillState(node);
-    final temp = tempState == null
+    // Its temperature and, beside it, its humidity — each when it ever sent
+    // one, in the colours of the device's own card.
+    final temp = ReadingPill.of(node, ReadingKind.temperature,
+        key: DevicesScreen.tempPillKey(node.mac));
+    final humidity = ReadingPill.of(node, ReadingKind.humidity,
+        key: DevicesScreen.humidityPillKey(node.mac));
+    final readings = temp == null && humidity == null
         ? null
-        : Semantics(
-            label: tempPillSemantics(node, tempState),
-            excludeSemantics: true,
-            child: _Pill(
-              key: DevicesScreen.tempPillKey(node.mac),
-              icon: tempPillIcon(tempState),
-              text: tempText(node.tempTenths!),
-              color: tempPillColor(context, tempState),
+        : FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (temp != null) temp,
+                if (temp != null && humidity != null) const SizedBox(width: 6),
+                if (humidity != null) humidity,
+              ],
             ),
           );
     // A crossed user limit (protocol §15.6): amber, never the alarm red. The
@@ -602,12 +611,12 @@ class _CardFooter extends StatelessWidget {
         text: relativeTime(node.lastSeenAt),
         color: AppColors.trouble,
       );
-      if (temp == null) return silent;
+      if (readings == null) return silent;
       return Wrap(
         alignment: WrapAlignment.center,
         spacing: 6,
         runSpacing: 4,
-        children: [silent, temp, if (limit != null) limit],
+        children: [silent, readings, if (limit != null) limit],
       );
     }
     return Wrap(
@@ -630,7 +639,7 @@ class _CardFooter extends StatelessWidget {
                 ? AppColors.warning
                 : context.textSecondary,
           ),
-        if (temp != null) temp,
+        if (readings != null) readings,
         if (limit != null) limit,
         if (sounding != null) sounding,
       ],
@@ -640,7 +649,6 @@ class _CardFooter extends StatelessWidget {
 
 class _Pill extends StatelessWidget {
   const _Pill({
-    super.key,
     required this.icon,
     required this.text,
     required this.color,

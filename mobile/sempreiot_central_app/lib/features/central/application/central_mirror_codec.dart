@@ -1013,7 +1013,8 @@ class PanelOutage {
   }
 }
 
-/// One unit that needs attention: its name and why ([offline] | [battery]),
+/// One unit that needs attention: its name and why ([offline] | [wet] |
+/// [limit] | [battery]),
 /// and what a screen needs to draw the unit itself (2026-11-23) — which
 /// product it is, where it is, whether it runs on a battery.
 class MirrorTrouble {
@@ -1025,6 +1026,7 @@ class MirrorTrouble {
     this.productCode,
     this.leaf = false,
     this.batteryPct,
+    this.limitWarnings = 0,
   });
 
   static const offline = 'offline';
@@ -1032,6 +1034,10 @@ class MirrorTrouble {
 
   /// SENSOR_WET (2026-11-26): the unit answers, its sensor is saturated.
   static const wet = 'wet';
+
+  /// A user's temperature / humidity limit is crossed (2026-12-15,
+  /// protocol §15.6): a problem, never an alarm. [limitWarnings] says which.
+  static const limit = 'limit';
 
   /// The unit's name; its endereçamento or its MAC when it has none.
   final String name;
@@ -1049,6 +1055,9 @@ class MirrorTrouble {
   /// A battery unit.
   final bool leaf;
   final int? batteryPct;
+
+  /// The limits the unit says are crossed (`safrLimitWarn*` bits).
+  final int limitWarnings;
 }
 
 /// The numbers and the last events of the central's Principal, carried on
@@ -1105,6 +1114,7 @@ Map<String, dynamic> _panelToJson(MirrorPanel p) => {
             if (t.productCode != null) 'p': t.productCode,
             if (t.leaf) 'l': 1,
             if (t.batteryPct != null) 'b': t.batteryPct,
+            if (t.limitWarnings != 0) 'lw': t.limitWarnings,
           },
       ],
       'ev': [
@@ -1169,7 +1179,8 @@ MirrorPanel? _panelFromJson(Object? raw) {
                 address: t['a'] is String ? t['a'] as String : null,
                 productCode: (t['p'] as num?)?.toInt(),
                 leaf: t['l'] == 1,
-                batteryPct: (t['b'] as num?)?.toInt()),
+                batteryPct: (t['b'] as num?)?.toInt(),
+                limitWarnings: (t['lw'] as num?)?.toInt() ?? 0),
     ],
     events: [
       if (ev is List)

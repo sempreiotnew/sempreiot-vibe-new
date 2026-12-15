@@ -3,20 +3,24 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
-import '../../application/cause_rules_provider.dart';
 import '../../application/safr_downlink_provider.dart';
+import '../../application/table_save.dart';
+import '../../application/topology_provider.dart';
+import 'device_avatar.dart';
 
-/// One rule or action of a send: what the sheet calls it and how it goes.
+/// One entry of a send — a rule, an action, a zone, a device's name —: what the sheet calls it and how it goes.
 class TableSendItem {
   const TableSendItem({
     required this.id,
     required this.title,
     required this.send,
     this.deleting = false,
+    this.node,
+    this.icon,
   });
 
-  /// Its id in the Central's table (RULE_ID, ACTION_ID).
-  final int id;
+  /// Its key among the saves of the sheet (RULE_ID, ACTION_ID, a SetupKey).
+  final Object id;
 
   /// "Regra 3 · Incêndio · Zona A", the action's name.
   final String title;
@@ -24,6 +28,12 @@ class TableSendItem {
   /// The save itself (or the delete, with [deleting]).
   final Future<LifecycleResult> Function() send;
   final bool deleting;
+
+  /// The device it is about: drawn in its row as on Rede.
+  final TopologyNode? node;
+
+  /// Its picture when it is not the sheet's.
+  final IconData? icon;
 }
 
 /// Where one entry of a send stands — from what came back only.
@@ -71,7 +81,7 @@ String tableSendText(TableSendState state, TableSave<Object?>? save,
       TableSendState.sending => 'enviando à Central…',
       TableSendState.accepted => 'a Central aceitou · conferindo a tabela',
       TableSendState.confirmed =>
-        deleting ? 'apagada da Central' : 'confirmada pela Central',
+        deleting ? 'a Central apagou' : 'a Central confirmou',
       TableSendState.failed => switch (save?.ack) {
           TableAck.refused => save?.refusal == null
               ? 'a Central recusou'
@@ -93,23 +103,24 @@ IconData tableSendIcon(TableSendState s) => switch (s) {
       TableSendState.failed => Icons.error_rounded,
     };
 
-/// The sheet that follows a save of rules or actions — the one of the
-/// sensor limits ([showLimitSendSheet]), for what only the Central keeps:
+/// The sheet that follows every change sent to the Central — the one of the
+/// sensor limits ([showLimitSendSheet]), for what the Central keeps (rules,
+/// actions, zones, endereçamentos, the devices' names and places):
 /// one row per entry, one check when the Central took it (its ACK), two
 /// when its own table came back holding it. Every mark is something that
-/// came back, never a guess. Nothing is sent to the devices: the Central
-/// keeps and runs the rules.
+/// came back, never a guess. [note] says what reaches the devices, if
+/// anything does.
 ///
-/// The sheet sends the entries itself, one after the other, and stops at
-/// the first the Central does not take; "Tentar de novo" sends that one
-/// (and what was after it) again.
+/// The sheet sends the entries itself, one after the other, and stops when
+/// the Central does not answer; "Tentar de novo" sends again what it did
+/// not take (and what was after it).
 ///
 /// Returns true when it closed by itself because everything was confirmed.
 Future<bool> showTableSendSheet(
   BuildContext context, {
   required String title,
   required String note,
-  required ProviderListenable<Map<int, TableSave<Object?>>> saves,
+  required ProviderListenable<Map<Object, TableSave<Object?>>> saves,
   required List<TableSendItem> items,
   IconData icon = Icons.rule_rounded,
 }) async {
@@ -122,6 +133,11 @@ Future<bool> showTableSendSheet(
   );
   return done ?? false;
 }
+
+/// What a change of a device's zone or endereçamento reaches.
+const placeSendNote = 'A zona e o endereçamento ficam na Central. Se a nova '
+    'zona tem outros limites de sensor, a Central os envia ao dispositivo em '
+    'seguida.';
 
 class TableSendSheet extends ConsumerStatefulWidget {
   const TableSendSheet({
@@ -138,14 +154,14 @@ class TableSendSheet extends ConsumerStatefulWidget {
 
   /// Where this is kept, under the list.
   final String note;
-  final ProviderListenable<Map<int, TableSave<Object?>>> saves;
+  final ProviderListenable<Map<Object, TableSave<Object?>>> saves;
   final List<TableSendItem> items;
   final IconData icon;
 
   static const keyStatus = ValueKey('table-send-status');
   static const keyRetry = ValueKey('table-send-retry');
-  static Key itemKey(int id) => ValueKey('table-send-item-$id');
-  static Key itemTextKey(int id) => ValueKey('table-send-item-text-$id');
+  static Key itemKey(Object id) => ValueKey(('table-send-item', id));
+  static Key itemTextKey(Object id) => ValueKey(('table-send-item-text', id));
 
   @override
   ConsumerState<TableSendSheet> createState() => _TableSendSheetState();
@@ -153,7 +169,7 @@ class TableSendSheet extends ConsumerStatefulWidget {
 
 class _TableSendSheetState extends ConsumerState<TableSendSheet> {
   /// Entries this sheet has sent.
-  final _started = <int>{};
+  final _started = <Object>{};
   bool _running = false;
   bool _closed = false;
 
@@ -169,7 +185,7 @@ class _TableSendSheetState extends ConsumerState<TableSendSheet> {
           started: _started.contains(item.id));
 
   /// Sends, in order, every entry not yet on its way or confirmed, and
-  /// stops at the first the Central does not take.
+  /// stops when the Central does not answer.
   Future<void> _run() async {
     if (_running || !mounted) return;
     setState(() => _running = true);
@@ -181,7 +197,9 @@ class _TableSendSheetState extends ConsumerState<TableSendSheet> {
       setState(() => _started.add(item.id));
       final r = await item.send();
       if (!mounted) return;
-      if (!r.ok) break;
+      // No answer: nobody is there for the others either. A refusal is of
+      // this entry alone.
+      if (!r.ok && r.detail == null) break;
     }
     if (mounted) setState(() => _running = false);
   }
@@ -319,7 +337,7 @@ class _TableSendSheetState extends ConsumerState<TableSendSheet> {
                 itemBuilder: (context, i) => _ItemSendRow(
                   key: TableSendSheet.itemKey(rows[i].$1.id),
                   item: rows[i].$1,
-                  icon: widget.icon,
+                  icon: rows[i].$1.icon ?? widget.icon,
                   state: rows[i].$3,
                   text: tableSendText(rows[i].$3, rows[i].$2,
                       deleting: rows[i].$1.deleting),
@@ -385,7 +403,9 @@ class _ItemSendRow extends StatelessWidget {
           children: [
             SizedBox(
               width: 44,
-              child: Icon(icon, size: 24, color: context.textSecondary),
+              child: item.node == null
+                  ? Icon(icon, size: 24, color: context.textSecondary)
+                  : DeviceModelAvatar(node: item.node!, size: 40),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -402,7 +422,8 @@ class _ItemSendRow extends StatelessWidget {
                   Text(
                     text,
                     key: TableSendSheet.itemTextKey(item.id),
-                    maxLines: 2,
+                    // Why the Central refused can take some lines.
+                    maxLines: state == TableSendState.failed ? 6 : 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: state == TableSendState.failed

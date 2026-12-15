@@ -9,66 +9,102 @@ import '../../application/central_mirror_viewer.dart';
 import '../../application/device_readings_provider.dart';
 import '../../application/sensor_limits_provider.dart';
 import '../../application/topology_provider.dart';
+import '../../domain/readings/reading_status.dart';
 import '../../domain/readings/temp_reading.dart';
 import 'device_detail_widgets.dart';
+import 'reading_status_icon.dart';
 import 'temp_chart.dart';
 
 export 'chart_frame.dart';
 export 'temp_chart.dart';
 
-// Temperature and humidity on screen (phase 5 brief §8): the pill of a
+// Temperature and humidity on screen (phase 5 brief §8): the pills of a
 // Dispositivos card and the "Temperatura e umidade" block of the Dispositivo
 // screen. Quiet while normal; every number with its age; the chart draws
 // the points that arrived and nothing else. Nothing here is an LED and
 // nothing goes on the Rede map.
 
-/// What the temperature pill of a card says.
-enum TempPillState {
-  /// A reading, nothing to say of it.
-  normal,
+/// One reading on a Dispositivos card: its picture and its number, in the
+/// colours of the device's own card (reading_status_icon.dart, 2026-12-15):
+/// green (temperature) or blue (humidity) inside the user's limits, orange
+/// above, yellow below, red only in a heat alarm, grey when the unit is not
+/// heard. A temperature that is rising fast keeps its amber arrow.
+class ReadingPill extends StatelessWidget {
+  const ReadingPill({super.key, required this.node, required this.kind});
 
-  /// "Subindo": the central's own points show ≥ 4.0 °C within 60 s.
-  rising,
+  final TopologyNode node;
+  final ReadingKind kind;
 
-  /// The unit is held in a heat alarm.
-  alarm,
+  /// The pill, or null for a reading the unit never sent.
+  static Widget? of(TopologyNode node, ReadingKind kind, {Key? key}) =>
+      readingStatusOfNode(node).of(kind) == null
+          ? null
+          : ReadingPill(key: key, node: node, kind: kind);
 
-  /// The unit is not heard: the number is the last one it sent.
-  offline,
-}
-
-/// The pill of [node]; null for a unit that never sent a reading (no pill).
-TempPillState? tempPillState(TopologyNode node) {
-  if (node.tempTenths == null) return null;
-  if (!node.online) return TempPillState.offline;
-  if (node.heatAlarm) return TempPillState.alarm;
-  if (node.tempRising) return TempPillState.rising;
-  return TempPillState.normal;
-}
-
-Color tempPillColor(BuildContext context, TempPillState state) =>
-    switch (state) {
-      TempPillState.normal => context.textSecondary,
-      TempPillState.rising => AppColors.warning,
-      TempPillState.alarm => AppColors.error,
-      TempPillState.offline => context.textSecondary.withValues(alpha: 0.55),
-    };
-
-IconData tempPillIcon(TempPillState state) => switch (state) {
-      TempPillState.rising => Icons.trending_up_rounded,
-      TempPillState.alarm => Icons.local_fire_department_rounded,
-      _ => Icons.thermostat_rounded,
-    };
-
-/// What a screen reader says of the pill beyond the number.
-String tempPillSemantics(TopologyNode node, TempPillState state) {
-  final value = tempText(node.tempTenths!);
-  return switch (state) {
-    TempPillState.normal => 'Temperatura $value',
-    TempPillState.rising => 'Temperatura $value, subindo',
-    TempPillState.alarm => 'Temperatura $value, alarme de calor',
-    TempPillState.offline => 'Última temperatura $value, sem comunicação',
-  };
+  @override
+  Widget build(BuildContext context) {
+    final temp = kind == ReadingKind.temperature;
+    final level = readingStatusOfNode(node).of(kind) ?? ReadingLevel.ok;
+    final offline = !node.online;
+    final alarm = temp && node.heatAlarm && !offline;
+    final rising = temp &&
+        node.tempRising &&
+        !offline &&
+        !alarm &&
+        level == ReadingLevel.ok;
+    final color = offline
+        ? context.textSecondary.withValues(alpha: 0.55)
+        : alarm
+            ? AppColors.error
+            : rising
+                ? AppColors.warning
+                : readingLevelColor(context, kind, level);
+    final value =
+        temp ? tempText(node.tempTenths!) : humidityText(node.humidityPct!);
+    final name = temp ? 'temperatura' : 'umidade';
+    final words = offline
+        ? 'Última $name $value, sem comunicação'
+        : alarm
+            ? 'Temperatura $value, alarme de calor'
+            : rising
+                ? 'Temperatura $value, subindo'
+                : '${readingStatusWords(kind, level)}, $value';
+    return Semantics(
+      label: words,
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(4, 2, 7, 2),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (rising)
+              Icon(Icons.trending_up_rounded, size: 14, color: color)
+            else
+              ReadingStatusIcon(
+                kind: kind,
+                level: level,
+                size: 14,
+                muted: offline,
+                alarm: alarm,
+              ),
+            const SizedBox(width: 2),
+            Text(
+              value,
+              style: TextStyle(
+                color: color,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// "TEMPERATURA E UMIDADE" on the Dispositivo screen: the last reading

@@ -16,9 +16,11 @@ import '../../application/credentials_admin_provider.dart';
 import '../../application/device_labels_provider.dart';
 import '../../application/safr_downlink_provider.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
+import '../../application/setup_save_provider.dart';
 import '../../application/topology_provider.dart';
 import '../widgets/device_detail_widgets.dart';
 import '../widgets/editor_gate.dart';
+import '../widgets/table_send_sheet.dart';
 import 'devices_screen.dart';
 import '../../../../shared/widgets/app_notice.dart';
 
@@ -356,35 +358,64 @@ class _CentralInstallationScreenState
   /// refuses an id it does not hold), then every name, then every unit's
   /// ids.
   Future<void> _resendNames() async {
-    final db = ref.read(appDatabaseProvider);
-    final downlink = ref.read(safrDownlinkProvider);
+    final role = _role;
+    if (role == null) return;
     final labels = ref.read(labelIndexProvider);
-    var sent = 0, ok = 0;
-    for (final kind in SafrLabelKind.values) {
-      for (final l in labels.of(kind)) {
-        sent++;
-        if ((await downlink.sendSetLabel(kind, l.id, l.name)).ok) ok++;
-      }
-    }
-    final rows = await db.select(db.meshDevices).get();
-    for (final r in rows) {
-      final name = r.name;
-      if (name == null || name.isEmpty || r.layer == 0) continue;
-      sent++;
-      if ((await downlink.sendSetDevice(r.mac, name)).ok) ok++;
-      final zoneId = r.zoneId ?? 0;
-      final addressId = r.addressId ?? 0;
+    final saves = ref.read(setupSaveProvider.notifier);
+    // Taken before anything is sent: each answer of the Central replaces
+    // this tablet's lists with its own, still incomplete.
+    final items = <TableSendItem>[
+      for (final kind in SafrLabelKind.values)
+        for (final l in labels.of(kind))
+          TableSendItem(
+            id: SetupKey.label(kind, l.id),
+            title: '${kind.singular}: ${l.name}',
+            icon: kind == SafrLabelKind.zone
+                ? Icons.grid_view_rounded
+                : Icons.place_outlined,
+            send: () => saves.saveLabel(kind, l.id, l.name, role),
+          ),
+    ];
+    int known(SafrLabelKind kind, int? id) =>
+        labels.name(kind, id) == null ? 0 : id!;
+    for (final n in ref.read(topologyProvider)) {
+      final name = n.name;
+      if (n.layer == 0 || name == null || name.isEmpty) continue;
+      items.add(TableSendItem(
+        id: SetupKey.unit(SetupWhat.name, n.mac),
+        title: 'Nome: $name',
+        node: n,
+        send: () => saves.rename(n.mac, name, role),
+      ));
+      // An id the Central does not hold would be refused.
+      final zoneId = known(SafrLabelKind.zone, n.zoneId);
+      final addressId = known(SafrLabelKind.address, n.addressId);
       if (zoneId == 0 && addressId == 0) continue;
-      sent++;
-      if ((await downlink.sendSetDeviceIds(r.mac, zoneId, addressId)).ok) ok++;
+      items.add(TableSendItem(
+        id: SetupKey.unit(SetupWhat.place, n.mac),
+        title: 'Zona e endereçamento: $name',
+        node: n,
+        send: () => saves.place(n.mac, zoneId, addressId, role),
+      ));
     }
-    await _audit('installation_resend_names', {'sent': sent, 'ok': ok});
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(appNotice(
-      'Reenviado: $ok de $sent confirmados pela placa.',
-      kind: AppNoticeKind.success,
-    ));
-    downlink.sendGetDeviceTable();
+    if (items.isEmpty) {
+      showAppNotice(context, 'Esta central ainda não conhece nenhum nome.',
+          kind: AppNoticeKind.info);
+      return;
+    }
+    final confirmed = await showTableSendSheet(
+      context,
+      title: 'Reenviando nomes, zonas e endereçamentos',
+      note: 'Tudo fica guardado na Central, que envia a cada dispositivo o '
+          'nome dele.',
+      saves: setupSaveProvider,
+      items: items,
+    );
+    await _audit('installation_resend_names',
+        {'sent': items.length, 'confirmed': confirmed});
+    if (!mounted || !confirmed) return;
+    showAppNotice(context, 'Tudo confirmado pela Central.',
+        kind: AppNoticeKind.success);
   }
 
   Future<void> _clear(Installation installation) async {

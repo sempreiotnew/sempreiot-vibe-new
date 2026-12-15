@@ -812,7 +812,7 @@ class EventRow extends ConsumerWidget {
   /// as part of the tile.
   final bool inset;
 
-  /// Opens "Configuração do sistema" on the rule of a RULE_EVENT line, in
+  /// Opens "Automação" on the rule of a RULE_EVENT line, in
   /// the editor. The floor (RULE_ID 0) has no rule to open: the rules are
   /// shown, with what the floor does. A rule the Central no longer holds
   /// opens nothing — never another rule in its place.

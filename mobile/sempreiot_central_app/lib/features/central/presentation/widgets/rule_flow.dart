@@ -20,6 +20,11 @@ import 'device_avatar.dart';
 // from the rule (`ruleCauseHits`, `ruleOutputs`), never a guess. Nothing
 // moves by itself: the lines say who is linked to whom, not that anything
 // was sent.
+//
+// The canvas has a second picture of the same rules, from its "árvore"
+// button: each rule from top to bottom — who triggers it on top, the rule,
+// and under it one branch per output with the devices it reaches. Same
+// boxes, same devices, same taps.
 
 /// The devices of one box, and how many of them are drawn.
 class _Group {
@@ -68,6 +73,13 @@ const _margin = 20.0;
 /// A pair on the right is at least this tall: its action box fits.
 const _pairMinH = 104.0;
 
+/// In the tree, an action's box is this tall: the lines meet its edges.
+const _treeActionH = 118.0;
+
+/// The canvas is never narrower than this: a rule's title has room over a
+/// tree of one box.
+const _treeMinW = 620.0;
+
 /// The canvas: the flow of every rule, one under the other, with the search
 /// and the zoom. A tap on a rule's box opens that rule.
 class RuleFlowCanvas extends StatefulWidget {
@@ -79,6 +91,9 @@ class RuleFlowCanvas extends StatefulWidget {
     required this.zones,
     required this.onPick,
     required this.onFullScreen,
+    required this.tree,
+    required this.onTree,
+    this.onTouch,
     this.fullScreen = false,
     this.maxHeight = 560,
   });
@@ -95,6 +110,16 @@ class RuleFlowCanvas extends StatefulWidget {
   /// or — when [fullScreen] — leaves it.
   final VoidCallback onFullScreen;
 
+  /// The rules are drawn as trees (top to bottom) instead of flows (left
+  /// to right). Kept by who shows the canvas, so full screen opens alike.
+  final bool tree;
+  final ValueChanged<bool> onTree;
+
+  /// A finger went down on the canvas (true) / the last one left (false):
+  /// who scrolls around the canvas holds still meanwhile, so a drag pans
+  /// the canvas and never the page or the tabs.
+  final ValueChanged<bool>? onTouch;
+
   /// This canvas is the full-screen one: it takes all the height it is
   /// given (its parent must bound it) and its button leaves.
   final bool fullScreen;
@@ -109,6 +134,7 @@ class RuleFlowCanvas extends StatefulWidget {
   static const keyZoomText = ValueKey('rule-flow-zoom-text');
   static const keyFit = ValueKey('rule-flow-fit');
   static const keyFullScreen = ValueKey('rule-flow-full-screen');
+  static const keyView = ValueKey('rule-flow-view');
   static ValueKey<String> titleKey(int id) => ValueKey('rule-flow-title-$id');
   static ValueKey<String> ruleKey(int id) => ValueKey('rule-flow-rule-$id');
   static ValueKey<String> causeKey(int id, String mac) =>
@@ -144,8 +170,19 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
   Size _viewport = Size.zero;
   Size _content = Size.zero;
 
+  /// Fingers on the canvas now.
+  int _fingers = 0;
+
+  void _finger(int delta) {
+    final was = _fingers > 0;
+    _fingers = math.max(0, _fingers + delta);
+    if ((_fingers > 0) != was) widget.onTouch?.call(_fingers > 0);
+  }
+
   @override
   void dispose() {
+    // Taken away under a finger (a rule was opened): nothing is held.
+    if (_fingers > 0) widget.onTouch?.call(false);
     _transform.dispose();
     _search.dispose();
     super.dispose();
@@ -235,17 +272,158 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
         if (!_open.remove(id)) _open.add(id);
       });
 
-  /// One rule's flow and its height.
-  (Widget, double) _lane(BuildContext context, RuleRow row) {
+  /// The rule's box at a fixed height, so the tree's lines meet its edges.
+  static double _treeRuleH(RuleRow row) => 172.0 + 40.0 * row.conditions.length;
+
+  Widget _causeBox(RuleRow row, _Group g) => _GroupBox(
+        group: g,
+        caption: 'QUEM DISPARA',
+        color: row.rule.isFire ? AppColors.error : AppColors.trouble,
+        emptyText: 'nenhum dispositivo',
+        matches: _matches,
+        keyOf: (mac) => RuleFlowCanvas.causeKey(row.id, mac),
+        foldKey: RuleFlowCanvas.foldKey(row.id, g.id),
+        onFold: () => _toggle(row.id, g.id),
+      );
+
+  Widget _outputBox(RuleRow row, _Group g) => _GroupBox(
+        group: g,
+        caption: 'QUEM TOCA',
+        color: AppColors.warning,
+        emptyText:
+            row.rule.effects.isEmpty ? 'escolha uma saída' : 'nenhuma sirene',
+        matches: _matches,
+        keyOf: (mac) => RuleFlowCanvas.outputKey(row.id, mac),
+        foldKey: RuleFlowCanvas.foldKey(row.id, g.id),
+        onFold: () => _toggle(row.id, g.id),
+      );
+
+  /// A side that names nobody still has its box.
+  (List<_Group>, List<_Group>) _sides(RuleRow row) {
     final causes = _causes(row);
     final outputs = _outputs(row);
-    // A side that names nobody still has its box.
-    final left = causes.isEmpty
-        ? const [_Group(id: 'c', title: '', all: [], open: false)]
-        : causes;
-    final right = outputs.isEmpty
-        ? const [_Group(id: 'e', title: '', all: [], open: false)]
-        : outputs;
+    return (
+      causes.isEmpty
+          ? const [_Group(id: 'c', title: '', all: [], open: false)]
+          : causes,
+      outputs.isEmpty
+          ? const [_Group(id: 'e', title: '', all: [], open: false)]
+          : outputs,
+    );
+  }
+
+  /// One rule as a tree, its width and its height: who triggers it side by
+  /// side on top, the rule under them, then a branch per output — the
+  /// action and, under it, the devices it reaches.
+  (Widget, double, double) _treeLane(BuildContext context, RuleRow row) {
+    final (top, bottom) = _sides(row);
+    final line = context.textSecondary.withValues(alpha: 0.75);
+    final topW = _rowWidth(top.length, _causeW);
+    final topH = top.map((g) => g.height).reduce(math.max);
+    final bottomW = _rowWidth(bottom.length, _outW);
+    final bottomH = bottom.map((g) => g.height).reduce(math.max);
+    final ruleH = _treeRuleH(row);
+    final width = [topW, _ruleW, bottomW].reduce(math.max);
+    final height =
+        topH + _fanW + ruleH + _fanW + _treeActionH + _arrowW + bottomH;
+
+    Widget fan(List<double> from, double fromW, List<double> to, double toW,
+            {double height = _fanW}) =>
+        SizedBox(
+          width: width,
+          height: height,
+          child: CustomPaint(
+            painter: _FanPainter(
+              from: from,
+              fromHeight: fromW,
+              to: to,
+              toHeight: toW,
+              color: line,
+              vertical: true,
+            ),
+          ),
+        );
+
+    final lane = SizedBox(
+      width: width,
+      height: height,
+      child: Opacity(
+        opacity: row.rule.enabled ? 1 : 0.6,
+        child: Column(
+          children: [
+            SizedBox(
+              height: topH,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (var i = 0; i < top.length; i++) ...[
+                    if (i > 0) const SizedBox(width: _groupGap),
+                    SizedBox(width: _causeW, child: _causeBox(row, top[i])),
+                  ],
+                ],
+              ),
+            ),
+            fan(_rowCentres(top.length, _causeW), topW, const [0], 0),
+            SizedBox(
+              width: _ruleW,
+              height: ruleH,
+              child: _RuleNode(
+                key: RuleFlowCanvas.ruleKey(row.id),
+                row: row,
+                onTap: () => widget.onPick(row.id),
+                fill: true,
+              ),
+            ),
+            fan(const [0], 0, _rowCentres(bottom.length, _outW), bottomW),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < bottom.length; i++) ...[
+                  if (i > 0) const SizedBox(width: _groupGap),
+                  SizedBox(
+                    width: _outW,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: _actionW,
+                          height: _treeActionH,
+                          child: _ActionNode(
+                              row: row, group: bottom[i], fill: true),
+                        ),
+                        SizedBox(
+                          width: _outW,
+                          height: _arrowW,
+                          child: CustomPaint(
+                            painter: _FanPainter(
+                              from: const [0],
+                              fromHeight: 0,
+                              to: const [0],
+                              toHeight: 0,
+                              color: line,
+                              vertical: true,
+                            ),
+                          ),
+                        ),
+                        _outputBox(row, bottom[i]),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    return (lane, width, height);
+  }
+
+  /// One rule's flow, its width and its height.
+  (Widget, double, double) _lane(BuildContext context, RuleRow row) {
+    final (left, right) = _sides(row);
 
     final leftHeights = [for (final g in left) g.height];
     final leftH = _stackHeight(leftHeights);
@@ -288,18 +466,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                   children: [
                     for (var i = 0; i < left.length; i++) ...[
                       if (i > 0) const SizedBox(height: _groupGap),
-                      _GroupBox(
-                        group: left[i],
-                        caption: 'QUEM DISPARA',
-                        color: row.rule.isFire
-                            ? AppColors.error
-                            : AppColors.trouble,
-                        emptyText: 'nenhum dispositivo',
-                        matches: _matches,
-                        keyOf: (mac) => RuleFlowCanvas.causeKey(row.id, mac),
-                        foldKey: RuleFlowCanvas.foldKey(row.id, left[i].id),
-                        onFold: () => _toggle(row.id, left[i].id),
-                      ),
+                      _causeBox(row, left[i]),
                     ],
                   ],
                 ),
@@ -353,20 +520,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                             SizedBox(
                               width: _outW,
                               child: Center(
-                                child: _GroupBox(
-                                  group: right[i],
-                                  caption: 'QUEM TOCA',
-                                  color: AppColors.warning,
-                                  emptyText: row.rule.effects.isEmpty
-                                      ? 'escolha uma saída'
-                                      : 'nenhuma sirene',
-                                  matches: _matches,
-                                  keyOf: (mac) =>
-                                      RuleFlowCanvas.outputKey(row.id, mac),
-                                  foldKey: RuleFlowCanvas.foldKey(
-                                      row.id, right[i].id),
-                                  onFold: () => _toggle(row.id, right[i].id),
-                                ),
+                                child: _outputBox(row, right[i]),
                               ),
                             ),
                           ],
@@ -381,14 +535,18 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
         ),
       ),
     );
-    return (lane, height);
+    return (lane, _flowW, height);
   }
 
   @override
   Widget build(BuildContext context) {
-    final lanes = [for (final r in widget.rows) _lane(context, r)];
-    const flowW = _causeW + _fanW + _ruleW + _fanW + _actionW + _arrowW + _outW;
-    final flowH = lanes.fold<double>(0, (h, l) => h + l.$2 + _laneHeadH) +
+    final lanes = [
+      for (final r in widget.rows)
+        widget.tree ? _treeLane(context, r) : _lane(context, r),
+    ];
+    // As wide as the widest rule; a narrower one sits in the middle.
+    final flowW = lanes.fold<double>(_treeMinW, (w, l) => math.max(w, l.$2));
+    final flowH = lanes.fold<double>(0, (h, l) => h + l.$3 + _laneHeadH) +
         math.max(0, lanes.length - 1) * _laneGap;
     _content = Size(flowW + _margin * 2, flowH + _margin * 2);
 
@@ -413,107 +571,112 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
     );
 
     final n = widget.rows.length;
-    final toolbar = Wrap(
-      spacing: 10,
-      runSpacing: 8,
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(
-          n == 0
-              ? 'Fluxo de Regras'
-              : 'Fluxo de Regras · $n ${n == 1 ? 'regra' : 'regras'} · '
-                  'toque em uma regra para abrir',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: context.textPrimary,
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
+    // The search has a line of its own; the canvas's buttons are one row
+    // right over it, the title on their left where there is room.
+    final search = SizedBox(
+      height: 40,
+      child: TextField(
+        key: RuleFlowCanvas.keySearch,
+        controller: _search,
+        onChanged: (_) => setState(() {}),
+        textInputAction: TextInputAction.search,
+        style: TextStyle(color: context.textPrimary, fontSize: 14),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: 'Buscar dispositivo…',
+          hintStyle: TextStyle(color: context.textSecondary, fontSize: 14),
+          prefixIcon: Icon(Icons.search_rounded,
+              size: 18, color: context.textSecondary),
+          suffixIcon: _search.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Limpar',
+                  icon: Icon(Icons.close_rounded,
+                      size: 16, color: context.textSecondary),
+                  onPressed: () => setState(_search.clear),
+                ),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(20),
+            borderSide: BorderSide(color: context.borderColor),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(20),
+            borderSide:
+                BorderSide(color: context.borderColor.withValues(alpha: 0.6)),
           ),
         ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
+      ),
+    );
+    final zoom = Container(
+      height: 40,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: context.borderColor.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            key: RuleFlowCanvas.keyZoomOut,
+            tooltip: 'Diminuir',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => _zoom(1 / 1.25),
+            icon: Icon(Icons.remove_rounded,
+                size: 20, color: context.textPrimary),
+          ),
+          SizedBox(
+            width: 46,
+            child: ValueListenableBuilder<Matrix4>(
+              valueListenable: _transform,
+              builder: (context, m, _) => Text(
+                '${(m.getMaxScaleOnAxis() * 100).round()}%',
+                key: RuleFlowCanvas.keyZoomText,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: context.textPrimary, fontSize: 13),
+              ),
+            ),
+          ),
+          IconButton(
+            key: RuleFlowCanvas.keyZoomIn,
+            tooltip: 'Aumentar',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => _zoom(1.25),
+            icon: Icon(Icons.add_rounded, size: 20, color: context.textPrimary),
+          ),
+        ],
+      ),
+    );
+    Widget buttons(bool wide) => Row(
           children: [
-            SizedBox(
-              width: 220,
-              height: 40,
-              child: TextField(
-                key: RuleFlowCanvas.keySearch,
-                controller: _search,
-                onChanged: (_) => setState(() {}),
-                textInputAction: TextInputAction.search,
-                style: TextStyle(color: context.textPrimary, fontSize: 14),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: 'Buscar dispositivo…',
-                  hintStyle:
-                      TextStyle(color: context.textSecondary, fontSize: 14),
-                  prefixIcon: Icon(Icons.search_rounded,
-                      size: 18, color: context.textSecondary),
-                  suffixIcon: _search.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: 'Limpar',
-                          icon: Icon(Icons.close_rounded,
-                              size: 16, color: context.textSecondary),
-                          onPressed: () => setState(_search.clear),
-                        ),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    borderSide: BorderSide(color: context.borderColor),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    borderSide: BorderSide(
-                        color: context.borderColor.withValues(alpha: 0.6)),
-                  ),
+            Expanded(
+              child: Text(
+                n == 0
+                    ? 'Fluxo de Regras'
+                    : wide
+                        ? 'Fluxo de Regras · $n ${n == 1 ? 'regra' : 'regras'} '
+                            '· toque em uma regra para abrir'
+                        : '$n ${n == 1 ? 'regra' : 'regras'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: context.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
-            Container(
-              height: 40,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                    color: context.borderColor.withValues(alpha: 0.6)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    key: RuleFlowCanvas.keyZoomOut,
-                    tooltip: 'Diminuir',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => _zoom(1 / 1.25),
-                    icon: Icon(Icons.remove_rounded,
-                        size: 20, color: context.textPrimary),
-                  ),
-                  SizedBox(
-                    width: 46,
-                    child: ValueListenableBuilder<Matrix4>(
-                      valueListenable: _transform,
-                      builder: (context, m, _) => Text(
-                        '${(m.getMaxScaleOnAxis() * 100).round()}%',
-                        key: RuleFlowCanvas.keyZoomText,
-                        textAlign: TextAlign.center,
-                        style:
-                            TextStyle(color: context.textPrimary, fontSize: 13),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    key: RuleFlowCanvas.keyZoomIn,
-                    tooltip: 'Aumentar',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => _zoom(1.25),
-                    icon: Icon(Icons.add_rounded,
-                        size: 20, color: context.textPrimary),
-                  ),
-                ],
+            zoom,
+            IconButton(
+              key: RuleFlowCanvas.keyView,
+              tooltip: widget.tree ? 'Ver em fluxo' : 'Ver em árvore',
+              onPressed: () => widget.onTree(!widget.tree),
+              icon: Icon(
+                widget.tree
+                    ? Icons.linear_scale_rounded
+                    : Icons.account_tree_outlined,
+                size: 22,
+                color: context.textPrimary,
               ),
             ),
             IconButton(
@@ -523,20 +686,43 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
               icon: Icon(Icons.filter_center_focus_rounded,
                   size: 22, color: context.textPrimary),
             ),
-            IconButton(
-              key: RuleFlowCanvas.keyFullScreen,
-              tooltip: widget.fullScreen ? 'Sair da tela cheia' : 'Tela cheia',
-              onPressed: widget.onFullScreen,
-              icon: Icon(
-                widget.fullScreen
-                    ? Icons.fullscreen_exit_rounded
-                    : Icons.fullscreen_rounded,
-                size: 26,
-                color: context.textPrimary,
+            if (!widget.fullScreen)
+              IconButton(
+                key: RuleFlowCanvas.keyFullScreen,
+                tooltip: 'Tela cheia',
+                onPressed: widget.onFullScreen,
+                icon: Icon(Icons.fullscreen_rounded,
+                    size: 26, color: context.textPrimary),
+              )
+            // Full screen: the way out says so, in words where they fit.
+            else if (wide)
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: FilledButton.tonalIcon(
+                  key: RuleFlowCanvas.keyFullScreen,
+                  onPressed: widget.onFullScreen,
+                  style: _closeStyle,
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                  label: const Text('Fechar'),
+                ),
+              )
+            else
+              IconButton.filledTonal(
+                key: RuleFlowCanvas.keyFullScreen,
+                tooltip: 'Fechar',
+                onPressed: widget.onFullScreen,
+                style: _closeStyle,
+                icon: const Icon(Icons.close_rounded, size: 22),
               ),
-            ),
           ],
-        ),
+        );
+    final toolbar = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        search,
+        const SizedBox(height: 8),
+        LayoutBuilder(builder: (context, c) => buttons(c.maxWidth >= 640)),
       ],
     );
 
@@ -571,16 +757,21 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                         TextStyle(color: context.textSecondary, fontSize: 14),
                   ),
                 )
-              : CustomPaint(
-                  painter: _GridPainter(
-                      context.textSecondary.withValues(alpha: 0.22)),
-                  child: InteractiveViewer(
-                    transformationController: _transform,
-                    constrained: false,
-                    boundaryMargin: const EdgeInsets.all(double.infinity),
-                    minScale: RuleFlowCanvas.minScale,
-                    maxScale: RuleFlowCanvas.maxScale,
-                    child: flow,
+              : Listener(
+                  onPointerDown: (_) => _finger(1),
+                  onPointerUp: (_) => _finger(-1),
+                  onPointerCancel: (_) => _finger(-1),
+                  child: CustomPaint(
+                    painter: _GridPainter(
+                        context.textSecondary.withValues(alpha: 0.22)),
+                    child: InteractiveViewer(
+                      transformationController: _transform,
+                      constrained: false,
+                      boundaryMargin: const EdgeInsets.all(double.infinity),
+                      minScale: RuleFlowCanvas.minScale,
+                      maxScale: RuleFlowCanvas.maxScale,
+                      child: flow,
+                    ),
                   ),
                 ),
         );
@@ -622,39 +813,62 @@ class _LaneHead extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SizedBox(
         height: _laneHeadH,
-        child: Row(
-          children: [
-            // The whole name; the line takes what is left.
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: context.textPrimary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.2,
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Container(
-                height: 2,
-                color: context.textSecondary.withValues(alpha: 0.55),
-              ),
-            ),
-          ],
+        child: LayoutBuilder(
+          builder: (context, c) => _row(context, c.maxWidth),
         ),
       );
+
+  Widget _row(BuildContext context, double width) {
+    // The whole name when it fits; the line takes what is left.
+    final maxTitle = math.max(0.0, math.min(760.0, width - 12 - 24));
+    return Row(
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxTitle),
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: context.textPrimary,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.2,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Container(
+            height: 2,
+            color: context.textSecondary.withValues(alpha: 0.55),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 const _laneHeadH = 34.0;
 
 /// Between two rules on the canvas.
 const _laneGap = 20.0;
+
+/// The full-screen canvas's "Fechar": the app's blue, not the theme's tint.
+final _closeStyle = FilledButton.styleFrom(
+  backgroundColor: AppColors.secondary.withValues(alpha: 0.18),
+  foregroundColor: AppColors.secondary,
+);
+
+/// A rule drawn as a flow is this wide.
+const _flowW = _causeW + _fanW + _ruleW + _fanW + _actionW + _arrowW + _outW;
+
+/// [n] boxes of [width] side by side.
+double _rowWidth(int n, double width) => n * width + (n - 1) * _groupGap;
+
+/// The centre of each box of a row, from the row's own left.
+List<double> _rowCentres(int n, double width) =>
+    [for (var i = 0; i < n; i++) i * (width + _groupGap) + width / 2];
 
 double _stackHeight(List<double> heights) =>
     heights.fold<double>(0, (h, v) => h + v) + (heights.length - 1) * _groupGap;
@@ -669,6 +883,16 @@ List<double> _centres(List<double> heights) {
   }
   return out;
 }
+
+/// [child], laid out [width] wide; when [fill], scaled down to the height
+/// its box was given, from the box's top left.
+Widget _fitted(bool fill, double width, Widget child) => !fill
+    ? child
+    : FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.topLeft,
+        child: SizedBox(width: width, child: child),
+      );
 
 /// What a rule is, in one word and its colour.
 (String, Color) _ruleBadge(BuildContext context, RuleRow row) {
@@ -704,10 +928,19 @@ class _Badge extends StatelessWidget {
 
 /// The rule's box: SE … / ENTÃO ….
 class _RuleNode extends StatelessWidget {
-  const _RuleNode({super.key, required this.row, required this.onTap});
+  const _RuleNode({
+    super.key,
+    required this.row,
+    required this.onTap,
+    this.fill = false,
+  });
 
   final RuleRow row;
   final VoidCallback onTap;
+
+  /// The box has a height given from outside (the tree): its words are
+  /// scaled down to stay inside it rather than cut.
+  final bool fill;
 
   @override
   Widget build(BuildContext context) {
@@ -727,55 +960,59 @@ class _RuleNode extends StatelessWidget {
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.settings_rounded,
-                        size: 20, color: AppColors.secondary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Regra ${row.number}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: context.textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
+            child: _fitted(
+              fill,
+              _ruleW - 24,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.settings_rounded,
+                          size: 20, color: AppColors.secondary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Regra ${row.number}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: context.textPrimary,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
-                    ),
-                    _Badge(badge, badgeColor),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                _NodeLine('SE', '${row.cause} em ${row.where}'),
-                for (final c in row.conditions) _NodeLine('E SE', c),
-                _NodeLine(
-                  'ENTÃO',
-                  '${row.action?.name ?? 'ação apagada'} · ${row.duration}',
-                  color: row.action == null ? AppColors.error : null,
-                ),
-                const SizedBox(height: 6),
-                const Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Text(
-                      'Abrir regra',
-                      style: TextStyle(
-                        color: AppColors.secondary,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
+                      _Badge(badge, badgeColor),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  _NodeLine('SE', '${row.cause} em ${row.where}'),
+                  for (final c in row.conditions) _NodeLine('E SE', c),
+                  _NodeLine(
+                    'ENTÃO',
+                    '${row.action?.name ?? 'ação apagada'} · ${row.duration}',
+                    color: row.action == null ? AppColors.error : null,
+                  ),
+                  const SizedBox(height: 6),
+                  const Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Text(
+                        'Abrir regra',
+                        style: TextStyle(
+                          color: AppColors.secondary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                    Icon(Icons.chevron_right_rounded,
-                        size: 18, color: AppColors.secondary),
-                  ],
-                ),
-              ],
+                      Icon(Icons.chevron_right_rounded,
+                          size: 18, color: AppColors.secondary),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -826,10 +1063,17 @@ class _NodeLine extends StatelessWidget {
 /// One output of the rule: the action, where, and how many devices it
 /// reaches.
 class _ActionNode extends StatelessWidget {
-  const _ActionNode({required this.row, required this.group});
+  const _ActionNode({
+    required this.row,
+    required this.group,
+    this.fill = false,
+  });
 
   final RuleRow row;
   final _Group group;
+
+  /// As [_RuleNode.fill].
+  final bool fill;
 
   @override
   Widget build(BuildContext context) {
@@ -841,52 +1085,57 @@ class _ActionNode extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: AppColors.warning, width: 1.4),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.campaign_outlined,
-                  size: 20, color: AppColors.warning),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  row.action?.name ?? 'ação apagada',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: row.action == null
-                        ? AppColors.error
-                        : context.textPrimary,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
+      child: _fitted(
+        fill,
+        _actionW - 20 - 2.8,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.campaign_outlined,
+                    size: 20, color: AppColors.warning),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    row.action?.name ?? 'ação apagada',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: row.action == null
+                          ? AppColors.error
+                          : context.textPrimary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
+              ],
+            ),
+            if (group.title.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  group.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style:
+                      TextStyle(color: context.textSecondary, fontSize: 12.5),
+                ),
               ),
-            ],
-          ),
-          if (group.title.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 2),
               child: Text(
-                group.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: context.textSecondary, fontSize: 12.5),
+                n == 0 ? 'nenhuma sirene' : sirenCount(n),
+                style: TextStyle(
+                  color: n == 0 ? AppColors.warning : context.textSecondary,
+                  fontSize: 12,
+                ),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              n == 0 ? 'nenhuma sirene' : sirenCount(n),
-              style: TextStyle(
-                color: n == 0 ? AppColors.warning : context.textSecondary,
-                fontSize: 12,
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1050,7 +1299,12 @@ class _FanPainter extends CustomPainter {
     required this.to,
     required this.toHeight,
     required this.color,
+    this.vertical = false,
   });
+
+  /// The tree's lines: from the boxes above to the boxes below — the same
+  /// picture turned, [from] / [to] being centres from their row's left.
+  final bool vertical;
 
   /// Centres of the left boxes from their column's top ([fromHeight] tall).
   final List<double> from;
@@ -1065,28 +1319,32 @@ class _FanPainter extends CustomPainter {
       ..color = color
       ..strokeWidth = 1.6
       ..strokeCap = StrokeCap.round;
-    final mid = size.height / 2;
-    final left = [for (final y in from) mid - fromHeight / 2 + y];
-    final right = [for (final y in to) mid - toHeight / 2 + y];
-    final x = size.width / 2;
+    // Along the flow / across it: x / y in a flow, y / x in a tree.
+    final along = vertical ? size.height : size.width;
+    final across = vertical ? size.width : size.height;
+    Offset at(double a, double c) => vertical ? Offset(c, a) : Offset(a, c);
+    final mid = across / 2;
+    final left = [for (final c in from) mid - fromHeight / 2 + c];
+    final right = [for (final c in to) mid - toHeight / 2 + c];
+    final a = along / 2;
     final all = [...left, ...right];
-    canvas.drawLine(Offset(x, all.reduce(math.min)),
-        Offset(x, all.reduce(math.max)), paint);
-    for (final y in left) {
-      canvas.drawLine(Offset(0, y), Offset(x, y), paint);
+    canvas.drawLine(
+        at(a, all.reduce(math.min)), at(a, all.reduce(math.max)), paint);
+    for (final c in left) {
+      canvas.drawLine(at(0, c), at(a, c), paint);
     }
     const head = 5.0;
-    for (final y in right) {
-      final tip = Offset(size.width - 1, y);
-      canvas.drawLine(Offset(x, y), tip, paint);
-      canvas.drawLine(tip, tip + const Offset(-head, -head), paint);
-      canvas.drawLine(tip, tip + const Offset(-head, head), paint);
+    for (final c in right) {
+      canvas.drawLine(at(a, c), at(along - 1, c), paint);
+      canvas.drawLine(at(along - 1, c), at(along - 1 - head, c - head), paint);
+      canvas.drawLine(at(along - 1, c), at(along - 1 - head, c + head), paint);
     }
   }
 
   @override
   bool shouldRepaint(_FanPainter old) =>
       old.color != color ||
+      old.vertical != vertical ||
       old.fromHeight != fromHeight ||
       old.toHeight != toHeight ||
       !listEquals(old.from, from) ||

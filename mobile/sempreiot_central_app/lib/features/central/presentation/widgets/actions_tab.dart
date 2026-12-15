@@ -184,14 +184,10 @@ class _ActionsTabState extends ConsumerState<ActionsTab>
     final table = ref.watch(actionTableProvider);
     final blocked = ref.watch(configWriteBlockProvider);
     if (!table.known) {
-      return SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: RuleNote(
-          key: ActionsTab.keyUnknown,
-          icon: Icons.system_update_alt_rounded,
-          color: AppColors.trouble,
-          child: Text(blocked ?? rulesNeedFirmwareText),
-        ),
+      return RuleTableLoading(
+        key: ActionsTab.keyUnknown,
+        what: 'as ações',
+        blocked: ref.watch(configLinkDownProvider),
       );
     }
 

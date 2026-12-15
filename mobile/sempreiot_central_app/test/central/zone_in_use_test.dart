@@ -34,8 +34,8 @@ void main() {
     expect(w, contains('limites de sensor'));
     expect(w, isNot(contains('regra')));
     // switched off: an entry that limits nothing is not a reason
-    const off = SafrLimitValues(
-        tMinTenths: 100, tMaxTenths: 250, hMin: 20, hMax: 70);
+    const off =
+        SafrLimitValues(tMinTenths: 100, tMaxTenths: 250, hMin: 20, hMax: 70);
     expect(words(limits: const LimitTable(rev: 1, zones: {7: off})),
         isNot(contains('limites de sensor')));
   });
@@ -61,7 +61,7 @@ void main() {
   });
 
   test('units, and every reason at once', () {
-    expect(words(units: 1), contains('ainda está em 1 dispositivo.'));
+    expect(words(units: 1), contains('ainda está em 1 dispositivo'));
     final all = words(
         limits: const LimitTable(rev: 1, zones: {7: limit}),
         rules:

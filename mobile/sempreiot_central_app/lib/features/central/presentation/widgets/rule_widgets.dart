@@ -6,11 +6,10 @@ import '../../../../core/theme/theme_ext.dart';
 import '../../../../shared/widgets/app_notice.dart';
 import '../../application/cause_rules_provider.dart';
 import '../../application/credentials_admin_provider.dart';
-import '../../application/safr_downlink_provider.dart';
+import '../../application/rules_view_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/readings/temp_reading.dart';
 import '../../domain/rules/cause_rules.dart';
-import '../../domain/safr/safr_v2_payloads.dart';
 import 'device_avatar.dart';
 import 'device_temp_widgets.dart';
 import 'editor_gate.dart';
@@ -352,6 +351,74 @@ class RuleChoice extends StatelessWidget {
   }
 }
 
+/// The Central's table has not arrived yet: a turning ring and one line,
+/// in the tab's place. With the cable out there is nothing on its way, so
+/// [blocked] (why nothing can be read) is said instead of the ring. A
+/// Central that still has not answered after [patience] runs firmware
+/// older than protocol 3.18: the ring keeps turning and that is said
+/// under it ([rulesNeedFirmwareText]) — never a ring with no way out.
+class RuleTableLoading extends StatelessWidget {
+  const RuleTableLoading({super.key, required this.what, this.blocked});
+
+  /// "as regras" / "as ações".
+  final String what;
+  final String? blocked;
+
+  static const patience = Duration(seconds: 8);
+
+  @override
+  Widget build(BuildContext context) {
+    final blocked = this.blocked;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: blocked != null
+          ? RuleNote(
+              icon: Icons.usb_off_rounded,
+              color: AppColors.trouble,
+              child: Text(blocked),
+            )
+          : Padding(
+              padding: const EdgeInsets.symmetric(vertical: 48),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 3,
+                      color: AppColors.secondary,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Carregando $what da Central…',
+                    textAlign: TextAlign.center,
+                    style:
+                        TextStyle(color: context.textSecondary, fontSize: 14),
+                  ),
+                  // An animation, not a timer: it stops with the tab.
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 0, end: 1),
+                    duration: patience,
+                    builder: (context, t, _) => t < 1
+                        ? const SizedBox.shrink()
+                        : const Padding(
+                            padding: EdgeInsets.only(top: 20),
+                            child: RuleNote(
+                              icon: Icons.system_update_alt_rounded,
+                              color: AppColors.trouble,
+                              child: Text(rulesNeedFirmwareText),
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
 /// A note in a tinted box: the safety floor, why nothing can be changed.
 class RuleNote extends StatelessWidget {
   const RuleNote({
@@ -418,8 +485,8 @@ class RuleBackBar extends StatelessWidget {
 }
 
 /// What both tabs do the same way when something is changed: the PIN is
-/// asked once while "Configuração do sistema" is open, and a refusal is
-/// said in a notice.
+/// asked once while "Automação" is open, and what
+/// happened is said in a notice.
 mixin ConfigEditing<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   Future<EditorRole?> editorRole(String what) async {
     final held = ref.read(configEditorRoleProvider);
@@ -439,21 +506,5 @@ mixin ConfigEditing<T extends ConsumerStatefulWidget> on ConsumerState<T> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(appNotice(text, kind: kind));
-  }
-
-  /// The Central's answer when it is not a yes. [words]: a refusal's reason
-  /// in this tab's words.
-  void failureNotice(LifecycleResult r,
-      {String? Function(SafrAckDetail)? words}) {
-    if (r.ok) return;
-    final d = r.detail;
-    notice(
-      d == null
-          ? 'A Central não respondeu. Verifique o cabo USB.'
-          : d == SafrAckDetail.none
-              ? 'A Central recusou.'
-              : 'A Central recusou: ${words?.call(d) ?? d.label}.',
-      AppNoticeKind.error,
-    );
   }
 }

@@ -17,6 +17,7 @@ import 'ota_board_events_provider.dart';
 import 'ota_rollout_events_provider.dart';
 import 'board_sync_provider.dart';
 import 'sensor_limits_provider.dart';
+import 'setup_save_provider.dart';
 import 'safr_downlink_provider.dart';
 import 'safr_traffic_provider.dart';
 import 'serial_link_provider.dart';
@@ -56,6 +57,7 @@ class SafrIngestService {
     this.onOtaBoardEvent,
     this.onOtaRolloutEvent,
     this.onDeviceTableSynced,
+    this.onLabelTableSynced,
     this.onPendingLimitsChanged,
   });
 
@@ -68,6 +70,9 @@ class SafrIngestService {
   /// The board's DEVICE_TABLE arrived complete (its last page): every MAC
   /// it lists. Ends a "Sincronizar com a placa" (board_sync_provider).
   final void Function(Set<String> listed)? onDeviceTableSynced;
+
+  /// The board's LABEL_TABLE of one kind arrived complete and is stored.
+  final void Function(SafrLabelKind kind)? onLabelTableSynced;
 
   final AppDatabase db;
 
@@ -969,6 +974,7 @@ class SafrIngestService {
     if (page.isLastPage) {
       _labelPages.remove(page.kind);
       await db.replaceLabels(page.kind.wire, gathered);
+      onLabelTableSynced?.call(page.kind);
     }
   }
 
@@ -1365,8 +1371,12 @@ final safrIngestProvider = Provider<SafrIngestService>((ref) {
     onInvalidFrame: link.reportInvalidFrame,
     onAckRequired: downlink.sendAck,
     onAckReceived: (ack, src) => downlink.handleAck(ack, srcMac: src),
-    onDeviceTableSynced: (listed) =>
-        ref.read(boardSyncProvider.notifier).tableArrived(listed),
+    onDeviceTableSynced: (listed) {
+      ref.read(boardSyncProvider.notifier).tableArrived(listed);
+      ref.read(setupSaveProvider.notifier).deviceTableArrived();
+    },
+    onLabelTableSynced: (kind) =>
+        ref.read(setupSaveProvider.notifier).labelTableArrived(kind),
     onPendingLimitsChanged: (mac, pending) =>
         ref.read(limitSaveProvider.notifier).pendingLimitsChanged(mac, pending),
     onJournalData: downlink.handleJournalData,

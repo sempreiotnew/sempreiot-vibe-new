@@ -14,7 +14,7 @@ import 'topology_provider.dart';
 
 /// Rules typed here that the Central does not hold (yet): a changed rule,
 /// or a new one under the RULE_ID the tablet chose for it. Lives while
-/// "Configuração do sistema" is open.
+/// "Automação" is open.
 final ruleDraftsProvider =
     StateProvider.autoDispose<Map<int, SafrRule>>((_) => const {});
 
@@ -29,14 +29,19 @@ final ruleSelectionProvider = StateProvider.autoDispose<int?>((_) => null);
 /// first built-in.
 final actionSelectionProvider = StateProvider.autoDispose<int?>((_) => null);
 
+/// The cable is out: said where a table would be loading or changed. Null
+/// while the Central is connected.
+final configLinkDownProvider = Provider.autoDispose<String?>(
+    (ref) => ref.watch(serialLinkProvider) == SerialLinkStatus.connected
+        ? null
+        : 'Central desconectada: só leitura. Conecte o cabo USB para '
+            'alterar.');
+
 /// Why nothing can be changed right now; null = it can. Viewing is always
 /// possible.
 final configWriteBlockProvider = Provider.autoDispose<String?>((ref) {
-  final linkUp = ref.watch(serialLinkProvider) == SerialLinkStatus.connected;
-  if (!linkUp) {
-    return 'Central desconectada: só leitura. Conecte o cabo USB para '
-        'alterar.';
-  }
+  final linkDown = ref.watch(configLinkDownProvider);
+  if (linkDown != null) return linkDown;
   if (!ref.watch(ruleTableProvider).known ||
       !ref.watch(actionTableProvider).known) {
     return rulesNeedFirmwareText;
@@ -127,6 +132,66 @@ class RuleRow {
 
   /// "Regra 3 · Incêndio · Zona A".
   String get oneLine => ruleOneLine(number, rule, where);
+}
+
+/// One link of a unit ("Vínculos"): what a rule does between it and
+/// another unit.
+class UnitLink {
+  const UnitLink({
+    required this.what,
+    required this.ruleNumber,
+    required this.conditioned,
+  });
+
+  /// The action's short name on the side a unit triggers ("Evacuação");
+  /// the cause's on the side that triggers it ("Incêndio").
+  final String what;
+  final int ruleNumber;
+  final bool conditioned;
+
+  /// "Evacuação · R5 · SE" — a line of a Mapa tile.
+  String get short => '$what · R$ruleNumber${conditioned ? ' · SE' : ''}';
+
+  /// "Evacuação · Regra 5 · com condição" — a line of the Vínculos sheet.
+  String get words =>
+      '$what · Regra $ruleNumber${conditioned ? ' · com condição' : ''}';
+}
+
+/// Whom the unit [mac] triggers and who triggers it, by the other unit's
+/// MAC, resolved by the tablet from the rules that are switched on — the
+/// same resolution as a rule's outputs (§14.7). Null = no such unit.
+({
+  Map<String, List<UnitLink>> triggers,
+  Map<String, List<UnitLink>> triggeredBy,
+})? unitLinks(List<RuleRow> rows, List<RuleUnit> units, String mac) {
+  final unit = units.where((u) => u.mac == mac).firstOrNull;
+  if (unit == null) return null;
+  final triggers = <String, List<UnitLink>>{};
+  final triggeredBy = <String, List<UnitLink>>{};
+  for (final r in rows) {
+    if (!r.rule.enabled) continue;
+    if (ruleCauseHits(r.rule, unit)) {
+      final link = UnitLink(
+        what: r.action?.shortName ?? 'ação apagada',
+        ruleNumber: r.number,
+        conditioned: r.rule.conditioned,
+      );
+      for (final out in r.outputs) {
+        (triggers[out.mac] ??= []).add(link);
+      }
+    }
+    if (r.outputs.any((u) => u.mac == mac)) {
+      final link = UnitLink(
+        what: ruleCauseShort(r.rule),
+        ruleNumber: r.number,
+        conditioned: r.rule.conditioned,
+      );
+      for (final u in units) {
+        if (ruleCauseHits(r.rule, u)) (triggeredBy[u.mac] ??= []).add(link);
+      }
+    }
+  }
+  return (triggers: triggers, triggeredBy: triggeredBy);
 }
 
 /// Every rule: the Central's merged with the drafts, by RULE_ID.
@@ -280,3 +345,12 @@ final actionRowsProvider = Provider.autoDispose<List<ActionRow>>((ref) {
       }(),
   ];
 });
+
+/// "Fluxo de Regras" draws the rules as trees (top to bottom) instead of
+/// flows (left to right): the canvas's own switch, kept while the app is
+/// open so the full-screen canvas opens in the same picture.
+final ruleFlowTreeProvider = StateProvider<bool>((ref) => false);
+
+/// A finger is on the "Fluxo de Regras" canvas: the page under it and the
+/// tabs beside it stay still, so a drag moves the canvas and nothing else.
+final ruleCanvasTouchProvider = StateProvider.autoDispose<bool>((ref) => false);

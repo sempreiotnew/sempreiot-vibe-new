@@ -409,39 +409,148 @@ void main() {
         limitWarnings: limits,
       );
 
-  group('the pill', () {
-    test('no reading, no pill', () {
-      expect(tempPillState(node(unit)), isNull);
+  group('the reading pills: the colours of the device\'s own card', () {
+    Future<(Color?, Color?)> colours(
+        WidgetTester tester, TopologyNode n) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: Row(children: [
+            for (final kind in ReadingKind.values)
+              ReadingPill.of(n, kind, key: ValueKey(kind)) ?? const SizedBox(),
+          ]),
+        ),
+      ));
+      Color? of(ReadingKind kind) {
+        final f = find.descendant(
+            of: find.byKey(ValueKey(kind)), matching: find.byType(Text));
+        return f.evaluate().isEmpty
+            ? null
+            : tester.widget<Text>(f).style!.color;
+      }
+
+      return (of(ReadingKind.temperature), of(ReadingKind.humidity));
+    }
+
+    testWidgets('no reading, no pill', (tester) async {
+      expect(await colours(tester, node(unit)), (null, null));
+      expect((await colours(tester, node(unit, temp: 245))).$2, isNull);
     });
-    test('neutral, amber, red, grey', () {
-      expect(tempPillState(node(unit, temp: 245)), TempPillState.normal);
-      expect(tempPillState(node(unit, temp: 290, rising: true)),
-          TempPillState.rising);
+
+    testWidgets('inside the limits green and blue; high orange; low yellow',
+        (tester) async {
+      expect(await colours(tester, node(unit, temp: 245, humidity: 50)),
+          (AppColors.success, AppColors.info));
       expect(
-          tempPillState(node(unit,
+          await colours(
+              tester,
+              node(unit,
+                  temp: 312,
+                  humidity: 18,
+                  limits: safrLimitWarnTempHigh | safrLimitWarnHumLow)),
+          (readingHighColor, readingLowColorDark));
+      expect(
+          await colours(
+              tester,
+              node(unit,
+                  temp: 31,
+                  humidity: 88,
+                  limits: safrLimitWarnTempLow | safrLimitWarnHumHigh)),
+          (readingLowColorDark, readingHighColor));
+    });
+
+    testWidgets('red only in a heat alarm; rising amber; not heard grey',
+        (tester) async {
+      for (final code in [
+        SafrEventCode.heatAlarm,
+        SafrEventCode.heatRiseAlarm,
+      ]) {
+        expect(
+            await colours(
+                tester,
+                node(unit,
+                    temp: 580, humidity: 30, alarm: true, alarmCode: code)),
+            (AppColors.error, AppColors.info));
+      }
+      // Held for smoke: the reading is not the alarm's.
+      expect(
+          (await colours(
+                  tester,
+                  node(unit,
+                      temp: 245,
+                      alarm: true,
+                      alarmCode: SafrEventCode.smokeAlarm)))
+              .$1,
+          AppColors.success);
+      expect((await colours(tester, node(unit, temp: 291, rising: true))).$1,
+          AppColors.warning);
+      final (t, h) = await colours(
+          tester,
+          node(unit,
               temp: 580,
-              rising: true,
-              alarm: true,
-              alarmCode: SafrEventCode.heatAlarm)),
-          TempPillState.alarm);
-      expect(
-          tempPillState(node(unit,
-              temp: 412, alarm: true, alarmCode: SafrEventCode.heatRiseAlarm)),
-          TempPillState.alarm);
-      // Held for smoke: the pill is not the alarm's.
-      expect(
-          tempPillState(node(unit,
-              temp: 245, alarm: true, alarmCode: SafrEventCode.smokeAlarm)),
-          TempPillState.normal);
-      // Not heard: grey, whatever else.
-      expect(
-          tempPillState(node(unit,
-              temp: 580,
+              humidity: 88,
               online: false,
               rising: true,
               alarm: true,
-              alarmCode: SafrEventCode.heatAlarm)),
-          TempPillState.offline);
+              alarmCode: SafrEventCode.heatAlarm,
+              limits: safrLimitWarnHumHigh));
+      expect(t, h);
+      expect(t!.a, lessThan(0.6));
+    });
+  });
+
+  group('Principal: a crossed limit is a problem, never an alarm', () {
+    test('high or low, one unit is one problem, with which', () {
+      final container = ProviderContainer(overrides: [
+        topologyProvider.overrideWithValue([
+          node(unit,
+              temp: 312,
+              humidity: 88,
+              name: 'Rack',
+              limits: safrLimitWarnTempHigh | safrLimitWarnHumHigh),
+          node('5A:46:52:00:00:04',
+              temp: 31, name: 'Câmara', limits: safrLimitWarnTempLow),
+          node('5A:46:52:00:00:05', temp: 245, humidity: 50, name: 'Sala'),
+          // Not heard: that is what is said of it.
+          node('5A:46:52:00:00:06',
+              temp: 312, online: false, limits: safrLimitWarnTempHigh),
+        ]),
+        latchedAlarmsProvider.overrideWith((ref) => Stream.value(const [])),
+        localPanelEventsProvider.overrideWith((ref, limit) => const []),
+      ]);
+      addTearDown(container.dispose);
+      final view = container.read(localPanelProvider);
+      expect(view.alarms, 0);
+      expect(view.troubles, 3);
+      expect(view.ok, 1);
+      expect([for (final t in view.troubleList) t.why],
+          [MirrorTrouble.limit, MirrorTrouble.limit, MirrorTrouble.offline]);
+      // A user's phone gets the same.
+      final back = decodeMirrorAlarms(encodeMirrorAlarms(
+        at: seen,
+        alarms: const [],
+        panel:
+            MirrorPanel(total: 4, troubles: 3, troubleList: view.troubleList),
+      ))!;
+      expect(back.panel!.troubleList.first.why, MirrorTrouble.limit);
+      expect(back.panel!.troubleList.first.limitWarnings,
+          safrLimitWarnTempHigh | safrLimitWarnHumHigh);
+    });
+
+    testWidgets('its tile says which', (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: TroubleDeviceTile(
+            trouble: MirrorTrouble(
+                name: 'Rack',
+                why: MirrorTrouble.limit,
+                limitWarnings: safrLimitWarnTempHigh | safrLimitWarnHumHigh),
+          ),
+        ),
+      ));
+      expect(find.text('Temp. alta · Umidade alta'), findsOneWidget);
+      expect(find.text('sem comunicação'), findsNothing);
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -823,13 +932,46 @@ void main() {
         // The grid builds what fits; a unit with no reading never has one.
         expect(shown, isNot(contains(e)));
         expect(shown, isNotEmpty);
-        // No humidity on a card.
-        expect(find.textContaining('56 %'), findsNothing);
-        expect(find.textContaining('56%'), findsNothing);
+        // The humidity beside it, only for the unit that sent one.
+        if (shown.contains(a)) {
+          final t = tester.getRect(find.byKey(DevicesScreen.tempPillKey(a)));
+          final h =
+              tester.getRect(find.byKey(DevicesScreen.humidityPillKey(a)));
+          expect(find.text('56 %'), findsOneWidget);
+          expect(h.left, greaterThan(t.right));
+          expect(h.center.dy, moreOrLessEquals(t.center.dy, epsilon: 1));
+        }
+        expect(find.byKey(DevicesScreen.humidityPillKey(b)), findsNothing);
       });
     }
 
-    testWidgets('neutral, amber, red, grey — and none without a reading',
+    for (final size in sizes.entries) {
+      testWidgets('the fullest card holds all its pills — ${size.key}',
+          (tester) async {
+        await pump(
+            tester,
+            size.value,
+            [
+              node(a,
+                  temp: -105,
+                  humidity: 100,
+                  leaf: true,
+                  name: 'Detector da sala de máquinas, subsolo 2',
+                  limits: safrLimitWarnTempLow | safrLimitWarnHumHigh),
+            ],
+            const Scaffold(body: SafeArea(child: DevicesScreen())));
+        expect(tester.takeException(), isNull);
+        final limit = tester.getRect(find.byKey(DevicesScreen.limitPillKey(a)));
+        final card = tester.getRect(find
+            .ancestor(
+                of: find.byKey(DevicesScreen.limitPillKey(a)),
+                matching: find.byType(InkWell))
+            .first);
+        expect(limit.bottom, lessThanOrEqualTo(card.bottom));
+      });
+    }
+
+    testWidgets('green, amber, red, grey — and none without a reading',
         (tester) async {
       await pump(tester, const Size(1280, 800), mesh,
           const Scaffold(body: DevicesScreen()));
@@ -842,8 +984,7 @@ void main() {
       expect(pillColor(tester, b), AppColors.warning);
       expect(pillColor(tester, c), AppColors.error);
       final grey = pillColor(tester, d);
-      expect(neutral, isNot(AppColors.warning));
-      expect(neutral, isNot(AppColors.error));
+      expect(neutral, AppColors.success);
       expect(grey, isNot(neutral));
       expect(grey.a, lessThan(neutral.a));
       expect(tester.takeException(), isNull);

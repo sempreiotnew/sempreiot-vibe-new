@@ -76,6 +76,7 @@ class DeviceStateTile extends ConsumerWidget {
     bool online = true,
     bool alarm = false,
     DateTime? alarmSince,
+    int limitWarnings = 0,
   }) =>
       TopologyNode(
         mac: mac,
@@ -91,6 +92,7 @@ class DeviceStateTile extends ConsumerWidget {
         name: name,
         address: address,
         productCode: productCode,
+        limitWarnings: limitWarnings,
       );
 
   @override

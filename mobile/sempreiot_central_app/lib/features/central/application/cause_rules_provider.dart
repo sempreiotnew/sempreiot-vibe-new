@@ -9,7 +9,10 @@ import '../domain/safr/safr_v2_payloads.dart';
 import 'credentials_admin_provider.dart';
 import 'device_command_provider.dart';
 import 'safr_downlink_provider.dart';
+import 'table_save.dart';
 import 'topology_provider.dart';
+
+export 'table_save.dart';
 
 // Rules and actions on the tablet (protocol §14.3–§14.12, v3.18; phase 4
 // brief §9.13): the board's two tables as it last sent them, the units as
@@ -87,41 +90,6 @@ final ruleUnitsProvider = Provider<List<RuleUnit>>(
 
 // ── Saves ──────────────────────────────────────────────────────────────────
 
-/// The board's answer to a save.
-/// [noTable]: ACK ok, and the table holding it never came back.
-enum TableAck { waiting, ok, refused, noAnswer, noTable }
-
-/// One save of this session (a SET, or a DEL when [value] is null) and
-/// what came back for it.
-@immutable
-class TableSave<T> {
-  const TableSave({
-    required this.id,
-    required this.value,
-    this.ack = TableAck.waiting,
-    this.refusal,
-    this.centralAt,
-  });
-
-  final int id;
-  final T? value;
-  final TableAck ack;
-  final String? refusal;
-
-  /// When the table holding it arrived.
-  final DateTime? centralAt;
-
-  TableSave<T> copyWith(
-          {TableAck? ack, String? refusal, DateTime? centralAt}) =>
-      TableSave<T>(
-        id: id,
-        value: value,
-        ack: ack ?? this.ack,
-        refusal: refusal ?? this.refusal,
-        centralAt: centralAt ?? this.centralAt,
-      );
-}
-
 /// Where an entry stands: its draft, its save of this session, or — with
 /// neither — what the table holds. Null = the Central holds nothing and
 /// nothing was typed. [tableAt]: when the Central last sent the table — the
@@ -158,134 +126,17 @@ TableSyncStatus? tableSyncStatus<T>({
   return TableSyncStatus(TableSyncPhase.confirmed, at: tableAt, off: off);
 }
 
-/// Why the board refused, in the words of these two tables.
-String tableRefusalWords(SafrAckDetail d) => switch (d) {
-      SafrAckDetail.unknownId => 'uma zona ou ação que a Central não tem',
-      SafrAckDetail.tableFull => 'a Central não guarda mais nenhuma',
-      SafrAckDetail.inUse => 'ainda usada por uma regra',
-      SafrAckDetail.refused => 'é uma ação do sistema',
-      _ => d.label,
-    };
-
-/// The saves of one table, one per id (the newest), and the sending.
-abstract class _TableSaveController<T>
-    extends Notifier<Map<int, TableSave<T>>> {
-  Timer? _ask;
-  int _asked = 0;
-
-  /// The SET / DEL itself is an acknowledged frame, sent again by the
-  /// downlink until the Central's ACK. The table that confirms it is not:
-  /// when it does not come back it is asked for again, this often and this
-  /// many times — and only then.
-  static const tableAskEvery = Duration(seconds: 5);
-  static const tableAsks = 3;
-
-  bool get _tableOwed =>
-      state.values.any((s) => s.ack == TableAck.ok && s.centralAt == null);
-
-  void _askAgain() {
-    _ask?.cancel();
-    _ask = Timer(tableAskEvery, () {
-      if (!_tableOwed) return;
-      if (_asked >= tableAsks) {
-        state = {
-          for (final e in state.entries)
-            e.key: e.value.ack == TableAck.ok && e.value.centralAt == null
-                ? e.value.copyWith(ack: TableAck.noTable)
-                : e.value,
-        };
-        return;
-      }
-      _asked++;
-      askTable();
-      _askAgain();
-    });
-  }
-
-  /// What the table holds for [id] right now.
-  T? held(int id);
-  void listenTable(void Function() onChange);
-  Future<LifecycleResult> sendSet(T value);
-  Future<LifecycleResult> sendDel(int id);
-  Future<void> askTable();
-  String get auditName;
-  Map<String, Object?> auditDetail(T value);
-
-  @override
-  Map<int, TableSave<T>> build() {
-    listenTable(_tableChanged);
-    ref.onDispose(() => _ask?.cancel());
-    return const {};
-  }
-
-  Future<LifecycleResult> _send(int id, T? value, EditorRole role) async {
-    state = {...state, id: TableSave<T>(id: id, value: value)};
-    final r = value == null ? await sendDel(id) : await sendSet(value);
-    final current = state[id];
-    if (current != null && current.value == value) {
-      state = {
-        ...state,
-        id: current.copyWith(
-          ack: r.ok
-              ? TableAck.ok
-              : r.detail == null
-                  ? TableAck.noAnswer
-                  : TableAck.refused,
-          refusal: r.ok || r.detail == null || r.detail == SafrAckDetail.none
-              ? null
-              : tableRefusalWords(r.detail!),
-        ),
-      };
-      _tableChanged();
-      // ACKed and no table yet: ask for it once (the pages may have been
-      // lost on the cable).
-      if (r.ok && state[id]?.centralAt == null) {
-        _asked = 0;
-        _askAgain();
-      }
-    }
-    await ref.read(appDatabaseProvider).addAudit(
-      role.auditName,
-      value == null ? '${auditName}_delete' : '${auditName}_set',
-      {'id': id, if (value != null) ...auditDetail(value), 'ok': r.ok},
-    );
-    return r;
-  }
-
-  void _tableChanged() {
-    var changed = false;
-    final next = {...state};
-    final now = DateTime.now().toUtc();
-    for (final e in state.entries) {
-      final s = e.value;
-      if (s.centralAt == null &&
-          s.ack != TableAck.refused &&
-          held(s.id) == s.value) {
-        // A table that came late still counts.
-        next[e.key] = s.copyWith(
-            centralAt: now,
-            ack: s.ack == TableAck.noTable ? TableAck.ok : null);
-        changed = true;
-      }
-    }
-    if (changed) state = next;
-    if (!next.values.any((s) => s.ack == TableAck.ok && s.centralAt == null)) {
-      _ask?.cancel();
-    }
-  }
-}
-
 String _hex(List<int> b) =>
     b.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
 
 /// SET_RULE / DEL_RULE of this session. The result of a call is the board's
 /// ACK; the confirmation is the RULE_TABLE that comes back.
-class RuleSaveController extends _TableSaveController<SafrRule> {
-  Future<LifecycleResult> save(SafrRule rule, EditorRole role) =>
-      _send(rule.id, rule, role);
+class RuleSaveController extends TableSaveController<int, SafrRule> {
+  Future<LifecycleResult> save(SafrRule rule, EditorRole role) => send(rule.id,
+      rule, role, () => ref.read(safrDownlinkProvider).sendSetRule(rule));
 
-  Future<LifecycleResult> remove(int ruleId, EditorRole role) =>
-      _send(ruleId, null, role);
+  Future<LifecycleResult> remove(int ruleId, EditorRole role) => send(ruleId,
+      null, role, () => ref.read(safrDownlinkProvider).sendDelRule(ruleId));
 
   @override
   SafrRule? held(int id) => ref.read(ruleTableProvider).byId(id);
@@ -295,22 +146,21 @@ class RuleSaveController extends _TableSaveController<SafrRule> {
       ref.listen<RuleTable>(ruleTableProvider, (_, __) => onChange());
 
   @override
-  Future<LifecycleResult> sendSet(SafrRule value) =>
-      ref.read(safrDownlinkProvider).sendSetRule(value);
-
-  @override
-  Future<LifecycleResult> sendDel(int id) =>
-      ref.read(safrDownlinkProvider).sendDelRule(id);
-
-  @override
   Future<void> askTable() => ref.read(safrDownlinkProvider).sendGetRules();
 
   @override
-  String get auditName => 'rule';
-
-  @override
-  Map<String, Object?> auditDetail(SafrRule value) =>
-      {'enabled': value.enabled, 'record': _hex(value.build())};
+  (String, Map<String, Object?>) auditOf(
+          int id, SafrRule? value, SafrRule? before) =>
+      value == null
+          ? ('rule_delete', {'id': id})
+          : (
+              'rule_set',
+              {
+                'id': id,
+                'enabled': value.enabled,
+                'record': _hex(value.build()),
+              }
+            );
 }
 
 final ruleSaveProvider =
@@ -318,12 +168,18 @@ final ruleSaveProvider =
         RuleSaveController.new);
 
 /// SET_ACTION / DEL_ACTION of this session.
-class ActionSaveController extends _TableSaveController<SafrAction> {
-  Future<LifecycleResult> save(SafrAction action, EditorRole role) =>
-      _send(action.id, action, role);
+class ActionSaveController extends TableSaveController<int, SafrAction> {
+  Future<LifecycleResult> save(SafrAction action, EditorRole role) => send(
+      action.id,
+      action,
+      role,
+      () => ref.read(safrDownlinkProvider).sendSetAction(action));
 
-  Future<LifecycleResult> remove(int actionId, EditorRole role) =>
-      _send(actionId, null, role);
+  Future<LifecycleResult> remove(int actionId, EditorRole role) => send(
+      actionId,
+      null,
+      role,
+      () => ref.read(safrDownlinkProvider).sendDelAction(actionId));
 
   @override
   SafrAction? held(int id) => ref.read(actionTableProvider).user(id);
@@ -333,25 +189,22 @@ class ActionSaveController extends _TableSaveController<SafrAction> {
       ref.listen<ActionTable>(actionTableProvider, (_, __) => onChange());
 
   @override
-  Future<LifecycleResult> sendSet(SafrAction value) =>
-      ref.read(safrDownlinkProvider).sendSetAction(value);
-
-  @override
-  Future<LifecycleResult> sendDel(int id) =>
-      ref.read(safrDownlinkProvider).sendDelAction(id);
-
-  @override
   Future<void> askTable() => ref.read(safrDownlinkProvider).sendGetActions();
 
   @override
-  String get auditName => 'action';
-
-  @override
-  Map<String, Object?> auditDetail(SafrAction value) => {
-        'name': value.name,
-        'mode': value.mode,
-        'duration_s': value.durationS,
-      };
+  (String, Map<String, Object?>) auditOf(
+          int id, SafrAction? value, SafrAction? before) =>
+      value == null
+          ? ('action_delete', {'id': id})
+          : (
+              'action_set',
+              {
+                'id': id,
+                'name': value.name,
+                'mode': value.mode,
+                'duration_s': value.durationS,
+              }
+            );
 }
 
 final actionSaveProvider =

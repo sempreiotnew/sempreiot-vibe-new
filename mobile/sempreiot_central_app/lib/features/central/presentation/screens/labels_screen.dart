@@ -1,26 +1,23 @@
-import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/database/app_database.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
-import '../../application/cause_rules_provider.dart';
 import '../../application/credentials_admin_provider.dart';
 import '../../application/device_labels_provider.dart';
-import '../../application/safr_downlink_provider.dart';
-import '../../application/sensor_limits_provider.dart';
 import '../../application/serial_link_provider.dart';
+import '../../application/setup_save_provider.dart';
 import '../../application/topology_provider.dart';
-import '../../domain/labels/zone_in_use.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import '../widgets/device_avatar.dart';
 import '../widgets/editor_gate.dart';
+import '../widgets/table_send_sheet.dart';
+import '../widgets/vinculos_sheet.dart';
 import '../../../../shared/widgets/app_notice.dart';
 
 /// Zonas / Endereçamentos — the board's label table of one kind (protocol
 /// §14.1 / §14.2) on a screen of its own: [LabelsBody] under an app bar.
-/// The Zonas tab of "Configuração do sistema" carries the same body.
+/// The Zonas tab of "Automação" carries the same body.
 class LabelsScreen extends StatelessWidget {
   const LabelsScreen({super.key, required this.kind});
 
@@ -68,6 +65,10 @@ class LabelsBody extends ConsumerStatefulWidget {
 
   static const keyNew = ValueKey('labels-new');
   static const keyNameField = ValueKey('labels-name-field');
+  static const keyNoLabel = ValueKey('labels-box-none');
+  static ValueKey<String> boxKey(int id) => ValueKey('labels-box-$id');
+  static ValueKey<String> chooseKey(int id) => ValueKey('labels-choose-$id');
+  static ValueKey<String> tileKey(String mac) => ValueKey('labels-tile-$mac');
 
   @override
   ConsumerState<LabelsBody> createState() => _LabelsBodyState();
@@ -91,21 +92,19 @@ class _Deleting extends _Inline {
 }
 
 class _LabelsBodyState extends ConsumerState<LabelsBody> {
-  static const _maxWidth = 720.0;
+  static const _maxWidth = 1200.0;
 
   SafrLabelKind get kind => widget.kind;
 
   _Inline? _inline;
   bool _busy = false;
 
-  /// The label whose devices are listed under its row, to tick and untick.
+  /// The label whose box lists every device, to tick and untick.
   int? _open;
 
   /// Who unlocked the ticking, asked once while this screen stays open.
   EditorRole? _role;
 
-  /// Units whose change is on its way to the Central.
-  final _moving = <String>{};
   final _name = TextEditingController();
 
   @override
@@ -128,6 +127,13 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
       if (id != null && id != 0) counts[id] = (counts[id] ?? 0) + 1;
     }
     final inline = _inline;
+    // The label being renamed / asked about, read here and compared as
+    // plain ids in the boxes' loop. Reading `inline.label.id` inside that
+    // loop crashed the 32-bit release build (2026-12-14): the compiler
+    // moved the read ahead of the `is` test, and with nothing being
+    // edited it read through null — the app closed on the tablet.
+    final int? renamingId = inline is _Naming ? inline.label?.id : null;
+    final int? deletingId = inline is _Deleting ? inline.label.id : null;
 
     return Align(
       alignment: Alignment.topCenter,
@@ -139,12 +145,14 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
             Text(
               kind == SafrLabelKind.zone
                   ? 'Uma zona é um grupo de dispositivos acionado em '
-                      'conjunto. A Central guarda a lista. Toque numa zona '
-                      'para marcar os dispositivos dela; cada dispositivo '
-                      'fica em uma zona só.'
+                      'conjunto. A Central guarda a lista; cada dispositivo '
+                      'fica em uma zona só. Toque num dispositivo para ver '
+                      'os vínculos dele; "Escolher dispositivos" marca os '
+                      'da zona.'
                   : 'Um endereçamento diz onde o dispositivo está '
                       '(ex.: 1º andar). A Central guarda a lista. Toque num '
-                      'endereçamento para marcar os dispositivos dele.',
+                      'dispositivo para ver os vínculos dele; "Escolher '
+                      'dispositivos" marca os do endereçamento.',
               style: TextStyle(color: context.textSecondary, fontSize: 13),
             ),
             if (!linkUp) ...[
@@ -191,86 +199,94 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
             if (labels.isEmpty)
               _Empty(kind: kind)
             else
-              Container(
-                decoration: BoxDecoration(
-                  color: context.surfaceColor,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: context.borderColor.withValues(alpha: 0.6),
-                    width: 0.5,
-                  ),
-                ),
-                child: Column(
+              LayoutBuilder(builder: (context, c) {
+                // The boxes of Mapa: two side by side when there is room.
+                const gap = 10.0;
+                final two = c.maxWidth >= 620;
+                final boxWidth = two ? (c.maxWidth - gap) / 2 : c.maxWidth;
+                int idOf(TopologyNode n) =>
+                    (kind == SafrLabelKind.zone ? n.zoneId : n.addressId) ?? 0;
+                final units = [
+                  for (final n in nodes)
+                    if (n.layer != 0) n,
+                ];
+                final none = [
+                  for (final n in units)
+                    if (!n.retired && !labels.any((l) => l.id == idOf(n))) n,
+                ];
+                return Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
                   children: [
-                    for (var i = 0; i < labels.length; i++) ...[
-                      if (i > 0)
-                        Divider(
-                          height: 0.5,
-                          thickness: 0.5,
-                          indent: 16,
-                          endIndent: 16,
-                          color: context.borderColor.withValues(alpha: 0.5),
-                        ),
-                      if (inline is _Naming && inline.label?.id == labels[i].id)
-                        Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: _NameEditor(
-                            controller: _name,
-                            kind: kind,
-                            creating: false,
-                            busy: _busy,
-                            onSave: () => _save(labels[i]),
-                            onCancel: _close,
-                          ),
-                        )
-                      else
-                        _LabelRow(
-                          label: labels[i],
-                          units: counts[labels[i].id] ?? 0,
-                          open: _open == labels[i].id,
-                          onOpen: () => setState(() => _open =
-                              _open == labels[i].id ? null : labels[i].id),
-                          onRename: linkUp && !_busy
-                              ? () => _startNaming(labels[i])
-                              : null,
-                          onDelete: linkUp && !_busy
-                              ? () => _askDelete(
-                                  labels[i], counts[labels[i].id] ?? 0)
-                              : null,
-                        ),
-                      if (_open == labels[i].id)
-                        _AssignList(
-                          kind: kind,
-                          label: labels[i],
-                          labels: labels,
-                          // A removed unit is offered only where it still
-                          // is: what the Central holds is what is shown.
-                          nodes: [
-                            for (final n in nodes)
-                              if (n.layer != 0 &&
-                                  (!n.retired ||
-                                      (kind == SafrLabelKind.zone
-                                              ? n.zoneId
-                                              : n.addressId) ==
-                                          labels[i].id))
-                                n
-                          ],
-                          moving: _moving,
-                          enabled: linkUp,
-                          onToggle: (n, into) => _assign(n, labels[i], into),
-                        ),
-                      if (inline is _Deleting &&
-                          inline.label.id == labels[i].id)
-                        _DeleteConfirm(
-                          label: labels[i],
-                          busy: _busy,
-                          onCancel: _close,
-                          onDelete: () => _delete(labels[i]),
-                        ),
-                    ],
+                    for (final label in labels)
+                      _LabelBox(
+                        key: LabelsBody.boxKey(label.id),
+                        width: boxWidth,
+                        title: label.name,
+                        chooseKey: LabelsBody.chooseKey(label.id),
+                        choosing: _open == label.id,
+                        nodes: [
+                          for (final n in units)
+                            if (!n.retired && idOf(n) == label.id) n,
+                        ],
+                        onChoose: () => setState(
+                            () => _open = _open == label.id ? null : label.id),
+                        onRename:
+                            linkUp && !_busy ? () => _startNaming(label) : null,
+                        onDelete: linkUp && !_busy
+                            ? () => _askDelete(label, counts[label.id] ?? 0)
+                            : null,
+                        canDelete: (counts[label.id] ?? 0) == 0,
+                        onTile: (n) => showVinculosSheet(context, n.mac),
+                        body: renamingId == label.id
+                            ? _NameEditor(
+                                controller: _name,
+                                kind: kind,
+                                creating: false,
+                                busy: _busy,
+                                onSave: () => _save(label),
+                                onCancel: _close,
+                              )
+                            : _open == label.id
+                                ? _AssignList(
+                                    kind: kind,
+                                    label: label,
+                                    labels: labels,
+                                    // A removed unit is offered only where
+                                    // it still is: what the Central holds
+                                    // is what is shown.
+                                    nodes: [
+                                      for (final n in units)
+                                        if (!n.retired || idOf(n) == label.id)
+                                          n,
+                                    ],
+                                    enabled: linkUp && !_busy,
+                                    onToggle: (n, into) =>
+                                        _assign(n, label, into),
+                                  )
+                                : null,
+                        footer: deletingId == label.id
+                            ? _DeleteConfirm(
+                                label: label,
+                                busy: _busy,
+                                onCancel: _close,
+                                onDelete: () => _delete(label),
+                              )
+                            : null,
+                      ),
+                    if (none.isNotEmpty)
+                      _LabelBox(
+                        key: LabelsBody.keyNoLabel,
+                        width: boxWidth,
+                        title: kind == SafrLabelKind.zone
+                            ? 'Sem zona'
+                            : 'Sem endereçamento',
+                        nodes: none,
+                        onTile: (n) => showVinculosSheet(context, n.mac),
+                      ),
                   ],
-                ),
-              ),
+                );
+              }),
           ],
         ),
       ),
@@ -315,6 +331,10 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
   Future<void> _save(SafrLabel? existing) async {
     final trimmed = _name.text.trim();
     if (trimmed.isEmpty) return;
+    if (safrNameTooLong(trimmed)) {
+      _show(safrNameTooLongText, false);
+      return;
+    }
     final index = ref.read(labelIndexProvider);
     final same = index
         .of(kind)
@@ -333,31 +353,59 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
         ? 'criar ${kind.singular.toLowerCase()}'
         : 'renomear ${kind.singular.toLowerCase()}');
     if (role == null || !mounted) return;
-    setState(() => _busy = true);
     final id = existing?.id ?? index.nextId(kind);
-    final r =
-        await ref.read(safrDownlinkProvider).sendSetLabel(kind, id, trimmed);
-    await ref.read(appDatabaseProvider).addAudit(
-      role.auditName,
-      existing == null ? 'label_create' : 'label_rename',
-      {'kind': kind.name, 'id': id, 'name': trimmed, 'ok': r.ok},
+    final what = kind.singular.toLowerCase();
+    final confirmed = await _send(
+      title: existing == null ? 'Criando $what' : 'Renomeando $what',
+      item: TableSendItem(
+        id: SetupKey.label(kind, id),
+        title: trimmed,
+        send: () async {
+          final r = await ref
+              .read(setupSaveProvider.notifier)
+              .saveLabel(kind, id, trimmed, role);
+          if (r.ok && mounted) {
+            setState(() {
+              _inline = null;
+              // A new one opens at once, ready to receive its devices.
+              if (existing == null) _open = id;
+            });
+          }
+          return r;
+        },
+      ),
     );
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      if (r.ok) {
-        _inline = null;
-        // A new one opens at once, ready to receive its devices.
-        if (existing == null) _open = id;
-      }
-    });
-    _show(r.ok ? 'Confirmado pela Central.' : _centralWords(r.message), r.ok);
+    if (confirmed) _show('"$trimmed": confirmado pela Central.', true);
+  }
+
+  /// The sheet of every change sent to the Central: one check when it took
+  /// it, two when its own list came back holding it. True = confirmed.
+  Future<bool> _send({
+    required String title,
+    required TableSendItem item,
+    String? note,
+  }) async {
+    setState(() => _busy = true);
+    final confirmed = await showTableSendSheet(
+      context,
+      title: title,
+      note: note ??
+          'A lista fica guardada na Central. Nada é enviado aos '
+              'dispositivos.',
+      icon: kind == SafrLabelKind.zone
+          ? Icons.grid_view_rounded
+          : Icons.place_outlined,
+      saves: setupSaveProvider,
+      items: [item],
+    );
+    if (mounted) setState(() => _busy = false);
+    return confirmed && mounted;
   }
 
   /// Puts a unit in [label] or takes it out; the other label of the unit
-  /// is kept. Shown as done only when the Central confirms.
+  /// is kept. Shown as done only when the Central's table says so.
   Future<void> _assign(TopologyNode n, SafrLabel label, bool into) async {
-    if (_moving.contains(n.mac)) return;
+    if (_busy) return;
     final role = _role ??
         await _gate('mudar os dispositivos de ${kind.singular.toLowerCase()}');
     if (role == null || !mounted) return;
@@ -365,82 +413,45 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
     final isZone = kind == SafrLabelKind.zone;
     final zoneId = isZone ? (into ? label.id : 0) : (n.zoneId ?? 0);
     final addressId = isZone ? (n.addressId ?? 0) : (into ? label.id : 0);
-    setState(() => _moving.add(n.mac));
-    final db = ref.read(appDatabaseProvider);
-    final r = await ref
-        .read(safrDownlinkProvider)
-        .sendSetDeviceIds(n.mac, zoneId, addressId);
-    if (r.ok) {
-      await (db.update(db.meshDevices)..where((t) => t.mac.equals(n.mac)))
-          .write(MeshDevicesCompanion(
-              zoneId: Value(zoneId), addressId: Value(addressId)));
+    final confirmed = await _send(
+      title:
+          into ? 'Colocando em "${label.name}"' : 'Tirando de "${label.name}"',
+      note: placeSendNote,
+      item: TableSendItem(
+        id: SetupKey.unit(SetupWhat.place, n.mac),
+        title: deviceDisplayName(n),
+        node: n,
+        send: () => ref
+            .read(setupSaveProvider.notifier)
+            .place(n.mac, zoneId, addressId, role),
+      ),
+    );
+    if (confirmed) {
+      _show('${deviceDisplayName(n)}: confirmado pela Central.', true);
     }
-    await db.addAudit(role.auditName, 'device_labels', {
-      'mac': n.mac,
-      'zone_id': zoneId,
-      'address_id': addressId,
-      'board_ok': r.ok,
-    });
-    if (!mounted) return;
-    setState(() => _moving.remove(n.mac));
-    if (!r.ok) _show(_centralWords(r.message), false);
   }
 
   Future<void> _delete(SafrLabel label) async {
     final role = await _gate('apagar ${kind.singular.toLowerCase()}');
     if (role == null || !mounted) return;
-    setState(() => _busy = true);
-    final r = await ref.read(safrDownlinkProvider).sendDelLabel(kind, label.id);
-    await ref.read(appDatabaseProvider).addAudit(
-      role.auditName,
-      'label_delete',
-      {'kind': kind.name, 'id': label.id, 'name': label.name, 'ok': r.ok},
+    final confirmed = await _send(
+      title: 'Apagando ${kind.singular.toLowerCase()}',
+      item: TableSendItem(
+        id: SetupKey.label(kind, label.id),
+        title: label.name,
+        deleting: true,
+        send: () async {
+          final r = await ref
+              .read(setupSaveProvider.notifier)
+              .deleteLabel(kind, label.id, role);
+          if (r.ok && mounted) setState(() => _inline = null);
+          return r;
+        },
+      ),
     );
-    if (r.ok) {
-      // The removed units that still carried it carry none from now on, as
-      // on the Central.
-      final db = ref.read(appDatabaseProvider);
-      if (kind == SafrLabelKind.zone) {
-        await (db.update(db.meshDevices)
-              ..where((t) => t.zoneId.equals(label.id)))
-            .write(const MeshDevicesCompanion(zoneId: Value(0)));
-      } else {
-        await (db.update(db.meshDevices)
-              ..where((t) => t.addressId.equals(label.id)))
-            .write(const MeshDevicesCompanion(addressId: Value(0)));
-      }
-    }
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      if (r.ok) _inline = null;
-    });
-    _show(r.ok ? 'Confirmado pela Central.' : _refusal(label, r), r.ok);
-  }
-
-  /// Why the Central said no. "In use" is one code for three reasons on a
-  /// zone: the tablet holds the same tables and says which.
-  String _refusal(SafrLabel label, LifecycleResult r) {
-    if (kind != SafrLabelKind.zone || r.detail != SafrAckDetail.inUse) {
-      return _centralWords(r.message);
-    }
-    return zoneInUseWords(
-      zoneId: label.id,
-      zoneName: label.name,
-      limits: ref.read(limitTableProvider),
-      rules: ref.read(ruleTableProvider),
-      unitsShown: ref
-          .read(topologyProvider)
-          .where((n) => !n.retired && n.zoneId == label.id)
-          .length,
-    );
+    if (confirmed) _show('"${label.name}": apagado da Central.', true);
   }
 }
-
-/// The installer's word for the board is "Central".
-String _centralWords(String s) => s
-    .replaceAll('pela placa', 'pela Central')
-    .replaceAll('A placa', 'A Central');
 
 /// The name being typed, inline: a new label or a rename.
 class _NameEditor extends StatelessWidget {
@@ -568,73 +579,218 @@ class _DeleteConfirm extends StatelessWidget {
   }
 }
 
-class _LabelRow extends StatelessWidget {
-  const _LabelRow({
-    required this.label,
-    required this.units,
-    required this.open,
-    required this.onOpen,
-    required this.onRename,
-    required this.onDelete,
+/// One label as a box, as the zones of Mapa: its name, its devices as
+/// tiles — a tap opens the device's Vínculos — and, on a label the Central
+/// holds, the ways to choose its devices, rename it and delete it. [body]
+/// takes the tiles' place (the name being typed, the list to tick).
+class _LabelBox extends StatelessWidget {
+  const _LabelBox({
+    super.key,
+    required this.width,
+    required this.title,
+    required this.nodes,
+    required this.onTile,
+    this.chooseKey,
+    this.choosing = false,
+    this.onChoose,
+    this.onRename,
+    this.onDelete,
+    this.canDelete = false,
+    this.body,
+    this.footer,
   });
 
-  final SafrLabel label;
-  final int units;
-  final bool open;
-  final VoidCallback onOpen;
+  final double width;
+  final String title;
+  final List<TopologyNode> nodes;
+  final ValueChanged<TopologyNode> onTile;
+  final Key? chooseKey;
+  final bool choosing;
+
+  /// Null = not a label of the Central ("Sem zona"): nothing to change.
+  final VoidCallback? onChoose;
   final VoidCallback? onRename;
   final VoidCallback? onDelete;
+  final bool canDelete;
+  final Widget? body;
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      onTap: onOpen,
-      contentPadding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
-      leading: Icon(
-        open ? Icons.expand_more_rounded : Icons.chevron_right_rounded,
-        color: context.textSecondary,
+    final n = nodes.length;
+    // Inside the box's padding and border; two tiles a row when they fit.
+    final inner = width - 26;
+    final twoTiles = width >= 420;
+    return Container(
+      width: width,
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+      decoration: BoxDecoration(
+        color: context.bgColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.borderColor.withValues(alpha: 0.6)),
       ),
-      horizontalTitleGap: 4,
-      title: Text(
-        label.name,
-        style: TextStyle(
-          color: context.textPrimary,
-          fontSize: 15,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      subtitle: Text(
-        units == 0
-            ? 'Nenhum dispositivo · toque para escolher'
-            : '$units dispositivo${units == 1 ? '' : 's'} · '
-                'toque para ${open ? 'fechar' : 'escolher'}',
-        style: TextStyle(color: context.textSecondary, fontSize: 12.5),
-      ),
-      trailing: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(
-            tooltip: 'Renomear',
-            onPressed: onRename,
-            icon: Icon(Icons.edit_rounded,
-                size: 20, color: context.textSecondary),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title.toUpperCase(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: context.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                      Text(
+                        n == 0
+                            ? 'Nenhum dispositivo'
+                            : '$n dispositivo${n == 1 ? '' : 's'}',
+                        style: TextStyle(
+                            color: context.textSecondary, fontSize: 12.5),
+                      ),
+                    ],
+                  ),
+                ),
+                if (onChoose != null) ...[
+                  IconButton(
+                    key: chooseKey,
+                    tooltip: choosing ? 'Concluir' : 'Escolher dispositivos',
+                    onPressed: onChoose,
+                    icon: Icon(
+                      choosing ? Icons.check_rounded : Icons.checklist_rounded,
+                      size: 22,
+                      color: AppColors.secondary,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Renomear',
+                    onPressed: onRename,
+                    icon: Icon(Icons.edit_rounded,
+                        size: 20, color: context.textSecondary),
+                  ),
+                  IconButton(
+                    tooltip: 'Apagar',
+                    onPressed: onDelete,
+                    icon: Icon(Icons.delete_outline_rounded,
+                        size: 20,
+                        color: canDelete
+                            ? AppColors.error
+                            : context.textSecondary.withValues(alpha: 0.5)),
+                  ),
+                ],
+              ],
+            ),
           ),
-          IconButton(
-            tooltip: 'Apagar',
-            onPressed: onDelete,
-            icon: Icon(Icons.delete_outline_rounded,
-                size: 20,
-                color: units == 0
-                    ? AppColors.error
-                    : context.textSecondary.withValues(alpha: 0.5)),
-          ),
+          const SizedBox(height: 6),
+          if (body != null)
+            body!
+          else if (nodes.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text(
+                'Toque em "Escolher dispositivos" para marcar os daqui.',
+                style: TextStyle(color: context.textSecondary, fontSize: 13),
+              ),
+            )
+          else
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final node in nodes)
+                  SizedBox(
+                    width: twoTiles ? (inner - 6) / 2 - 0.5 : inner,
+                    child: _DeviceTile(node: node, onTap: () => onTile(node)),
+                  ),
+              ],
+            ),
+          if (footer != null) footer!,
         ],
       ),
     );
   }
 }
 
-/// Every unit under the open label's row, each with a tick: the ones in
+/// A device of a box: its 3D model with the live LED, its name and state.
+/// A tap opens its Vínculos.
+class _DeviceTile extends StatelessWidget {
+  const _DeviceTile({required this.node, required this.onTap});
+
+  final TopologyNode node;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Vínculos de ${deviceDisplayName(node)}',
+      child: Material(
+        key: LabelsBody.tileKey(node.mac),
+        color: context.surfaceColor,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: context.borderColor.withValues(alpha: 0.6)),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 52),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Row(
+                children: [
+                  DeviceModelAvatar(node: node, size: 34),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          deviceDisplayName(node),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              color: context.textPrimary, fontSize: 13),
+                        ),
+                        Text(
+                          deviceStateLabel(node),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: context.textSecondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.link_rounded,
+                      size: 18, color: context.textSecondary),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Every unit in the open label's box, each with a tick: the ones in
 /// it first, then the ones with none, then the ones in another.
 class _AssignList extends StatelessWidget {
   const _AssignList({
@@ -642,7 +798,6 @@ class _AssignList extends StatelessWidget {
     required this.label,
     required this.labels,
     required this.nodes,
-    required this.moving,
     required this.enabled,
     required this.onToggle,
   });
@@ -651,7 +806,6 @@ class _AssignList extends StatelessWidget {
   final SafrLabel label;
   final List<SafrLabel> labels;
   final List<TopologyNode> nodes;
-  final Set<String> moving;
   final bool enabled;
   final void Function(TopologyNode node, bool into) onToggle;
 
@@ -674,7 +828,7 @@ class _AssignList extends StatelessWidget {
       });
     if (sorted.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(44, 0, 16, 14),
+        padding: const EdgeInsets.symmetric(vertical: 6),
         child: Align(
           alignment: Alignment.centerLeft,
           child: Text(
@@ -684,30 +838,24 @@ class _AssignList extends StatelessWidget {
         ),
       );
     }
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-      child: Column(
-        children: [
-          for (final n in sorted)
-            _AssignRow(
-              key: ValueKey('assign-${label.id}-${n.mac}'),
-              node: n,
-              inLabel: _idOf(n) == label.id,
-              note: switch (_idOf(n)) {
-                // still here on the Central, though removed: untick to let go
-                final id when id == label.id => n.retired ? 'removido' : null,
-                0 =>
-                  kind == SafrLabelKind.zone ? 'sem zona' : 'sem endereçamento',
-                final id =>
-                  'em ${labels.where((l) => l.id == id).map((l) => l.name).firstOrNull ?? '$id'}',
-              },
-              busy: moving.contains(n.mac),
-              onChanged: enabled && !moving.contains(n.mac)
-                  ? (v) => onToggle(n, v)
-                  : null,
-            ),
-        ],
-      ),
+    return Column(
+      children: [
+        for (final n in sorted)
+          _AssignRow(
+            key: ValueKey('assign-${label.id}-${n.mac}'),
+            node: n,
+            inLabel: _idOf(n) == label.id,
+            note: switch (_idOf(n)) {
+              // still here on the Central, though removed: untick to let go
+              final id when id == label.id => n.retired ? 'removido' : null,
+              0 =>
+                kind == SafrLabelKind.zone ? 'sem zona' : 'sem endereçamento',
+              final id =>
+                'em ${labels.where((l) => l.id == id).map((l) => l.name).firstOrNull ?? '$id'}',
+            },
+            onChanged: enabled ? (v) => onToggle(n, v) : null,
+          ),
+      ],
     );
   }
 }
@@ -718,14 +866,12 @@ class _AssignRow extends StatelessWidget {
     required this.node,
     required this.inLabel,
     required this.note,
-    required this.busy,
     required this.onChanged,
   });
 
   final TopologyNode node;
   final bool inLabel;
   final String? note;
-  final bool busy;
   final ValueChanged<bool>? onChanged;
 
   @override
@@ -747,21 +893,13 @@ class _AssignRow extends StatelessWidget {
                 SizedBox(
                   width: 44,
                   height: 44,
-                  child: busy
-                      ? const Center(
-                          child: SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        )
-                      : Checkbox(
-                          value: inLabel,
-                          activeColor: AppColors.secondary,
-                          onChanged: onChanged == null
-                              ? null
-                              : (v) => onChanged!(v ?? false),
-                        ),
+                  child: Checkbox(
+                    value: inLabel,
+                    activeColor: AppColors.secondary,
+                    onChanged: onChanged == null
+                        ? null
+                        : (v) => onChanged!(v ?? false),
+                  ),
                 ),
                 DeviceModelAvatar(node: node, size: 44),
                 const SizedBox(width: 12),
