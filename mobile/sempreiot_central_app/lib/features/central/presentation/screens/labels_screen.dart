@@ -3,9 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
+import '../../application/central_mirror_viewer.dart';
+import '../../application/config_access_provider.dart';
 import '../../application/credentials_admin_provider.dart';
 import '../../application/device_labels_provider.dart';
-import '../../application/serial_link_provider.dart';
 import '../../application/setup_save_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
@@ -59,9 +60,12 @@ class LabelsScreen extends StatelessWidget {
 /// list shown is the table as the Central sent it back. A label a unit
 /// still carries cannot be deleted.
 class LabelsBody extends ConsumerStatefulWidget {
-  const LabelsBody({super.key, required this.kind});
+  const LabelsBody({super.key, required this.kind, this.header});
 
   final SafrLabelKind kind;
+
+  /// Over the list, scrolling with it: the counters on "Automação".
+  final Widget? header;
 
   static const keyNew = ValueKey('labels-new');
   static const keyNameField = ValueKey('labels-name-field');
@@ -117,7 +121,9 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
   Widget build(BuildContext context) {
     final labels = ref.watch(labelIndexProvider).of(kind);
     final nodes = ref.watch(topologyProvider);
-    final linkUp = ref.watch(serialLinkProvider) == SerialLinkStatus.connected;
+    // The cable — or, on a user's phone, the central and the account's level.
+    final blocked = ref.watch(configEditBlockProvider);
+    final linkUp = blocked == null;
     final counts = <int, int>{};
     for (final n in nodes) {
       // A removed unit holds no label in place: the Central lets it go when
@@ -142,6 +148,10 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
           children: [
+            if (widget.header case final header?) ...[
+              header,
+              const SizedBox(height: 16),
+            ],
             Text(
               kind == SafrLabelKind.zone
                   ? 'Uma zona é um grupo de dispositivos acionado em '
@@ -157,10 +167,13 @@ class _LabelsBodyState extends ConsumerState<LabelsBody> {
             ),
             if (!linkUp) ...[
               const SizedBox(height: 12),
-              const _Notice(
-                icon: Icons.usb_off_rounded,
-                text: 'Sem a Central na USB a lista não pode ser alterada.',
-              ),
+              ref.watch(mirrorViewOnlyProvider)
+                  ? _Notice(icon: Icons.lock_outline_rounded, text: blocked)
+                  : const _Notice(
+                      icon: Icons.usb_off_rounded,
+                      text: 'Sem a Central na USB a lista não pode ser '
+                          'alterada.',
+                    ),
             ],
             const SizedBox(height: 12),
             Align(

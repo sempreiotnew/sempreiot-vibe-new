@@ -140,7 +140,7 @@ class RuleCard extends StatelessWidget {
       sirenCount(row.outputs.length),
       style: TextStyle(color: context.textSecondary, fontSize: 13),
     );
-    final test = OutlinedButton(
+    final testButton = OutlinedButton(
       key: RuleCard.testKey(row.id),
       onPressed: canTest ? onTest : null,
       style: OutlinedButton.styleFrom(
@@ -152,96 +152,109 @@ class RuleCard extends StatelessWidget {
       child: const Text('Testar sem som'),
     );
 
+    // The whole card opens the rule; the switch and "Testar sem som" keep
+    // their own taps, also while they are greyed.
+    Widget ownTap(Widget child) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTap: () {},
+          child: child,
+        );
+    final test = ownTap(testButton);
+
     return Semantics(
       selected: selected,
-      child: Container(
+      child: Material(
         key: RuleCard.cardKey(row.id),
-        decoration: BoxDecoration(
-          color: context.surfaceColor,
+        color: context.surfaceColor,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(
+          side: BorderSide(
             color: selected
                 ? AppColors.secondary
                 : context.borderColor.withValues(alpha: 0.6),
             width: selected ? 2 : 1,
           ),
         ),
-        padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        child: InkWell(
+          onTap: onPick,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: onPick,
-                    child: Opacity(
-                        opacity: rule.enabled ? 1 : 0.6, child: sentence),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Semantics(
-                  label: 'Regra ${row.number} ativa',
-                  child: Switch(
-                    key: RuleCard.switchKey(row.id),
-                    value: rule.enabled,
-                    onChanged: canEdit ? onToggle : null,
-                    activeTrackColor: AppColors.success,
-                  ),
-                ),
-              ],
-            ),
-            for (final f in row.faults)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.error_outline_rounded,
-                        size: 16, color: AppColors.error),
-                    const SizedBox(width: 6),
                     Expanded(
-                      child: Text(f,
-                          style: const TextStyle(
-                              color: AppColors.error, fontSize: 13)),
+                      child: Opacity(
+                          opacity: rule.enabled ? 1 : 0.6, child: sentence),
                     ),
+                    const SizedBox(width: 6),
+                    ownTap(Semantics(
+                      label: 'Regra ${row.number} ativa',
+                      child: Switch(
+                        key: RuleCard.switchKey(row.id),
+                        value: rule.enabled,
+                        onChanged: canEdit ? onToggle : null,
+                        activeTrackColor: AppColors.success,
+                      ),
+                    )),
                   ],
                 ),
-              ),
-            Divider(
-                height: 12, color: context.borderColor.withValues(alpha: 0.5)),
-            LayoutBuilder(builder: (context, c) {
-              if (c.maxWidth < 440) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    status,
-                    const SizedBox(height: 6),
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 12,
-                      runSpacing: 6,
-                      children: [reach, test],
+                for (final f in row.faults)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.error_outline_rounded,
+                            size: 16, color: AppColors.error),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(f,
+                              style: const TextStyle(
+                                  color: AppColors.error, fontSize: 13)),
+                        ),
+                      ],
                     ),
-                  ],
-                );
-              }
-              return Row(
-                children: [
-                  Expanded(child: status),
-                  const SizedBox(width: 12),
-                  reach,
-                  const SizedBox(width: 12),
-                  test,
-                ],
-              );
-            }),
-          ],
+                  ),
+                Divider(
+                    height: 12,
+                    color: context.borderColor.withValues(alpha: 0.5)),
+                LayoutBuilder(builder: (context, c) {
+                  if (c.maxWidth < 440) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        status,
+                        const SizedBox(height: 6),
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          runSpacing: 6,
+                          children: [reach, test],
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: status),
+                      const SizedBox(width: 12),
+                      reach,
+                      const SizedBox(width: 12),
+                      test,
+                    ],
+                  );
+                }),
+              ],
+            ),
+          ),
         ),
       ),
     );

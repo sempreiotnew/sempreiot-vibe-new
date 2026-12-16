@@ -342,7 +342,8 @@ class LimitSaveStatus {
   /// unit of this session's save, else the last table the Central sent.
   final DateTime? at;
 
-  /// Why the board refused.
+  /// Why the board refused; with [LimitSavePhase.noAnswer], what a phone
+  /// was told of who did not answer (null on the tablet: its cable).
   final String? refusal;
 
   bool get pending =>
@@ -359,8 +360,9 @@ class LimitSaveStatus {
       LimitSavePhase.sending => 'Enviando à Central…',
       LimitSavePhase.refused =>
         'A Central recusou${refusal == null ? '' : ': $refusal'}.',
-      LimitSavePhase.noAnswer =>
-        'A Central não respondeu. Verifique o cabo USB e tente de novo.',
+      LimitSavePhase.noAnswer => refusal == null
+          ? 'A Central não respondeu. Verifique o cabo USB e tente de novo.'
+          : 'Sem confirmação: $refusal.',
       LimitSavePhase.noTable =>
         'A Central aceitou, mas não devolveu a tabela para conferir. '
             'Toque em Salvar de novo.',

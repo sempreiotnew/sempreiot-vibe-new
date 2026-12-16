@@ -12,6 +12,7 @@ import '../../iot/domain/repositories/i_iot_mqtt_repository.dart';
 import '../domain/ota/firmware_release.dart';
 import '../domain/safr/safr_product.dart';
 import 'central_mirror_codec.dart';
+import 'central_mirror_config.dart';
 import 'device_command_provider.dart';
 import 'device_led_provider.dart';
 import 'device_update_state.dart';
@@ -58,6 +59,7 @@ class CentralMirrorView {
     this.otaHistory = const [],
     this.releases,
     this.updates = UpdatesAvailable.none,
+    this.config,
   });
 
   /// The units of the last snapshot, their last-seen time kept moving by
@@ -94,6 +96,10 @@ class CentralMirrorView {
   /// What the central's badge counts.
   final UpdatesAvailable updates;
 
+  /// The tables of "Automação" as the central's board confirmed them; null
+  /// = the central has not sent them (or runs an app that does not).
+  final MirrorConfig? config;
+
   /// A snapshot arrived, the central is online and so is this phone: the
   /// picture is live.
   bool get live => snapshotAt != null && centralOnline && connected;
@@ -112,6 +118,7 @@ class CentralMirrorView {
     List<MirrorOtaHistoryRun>? otaHistory,
     Object? releases = _keep,
     UpdatesAvailable? updates,
+    MirrorConfig? config,
   }) =>
       CentralMirrorView(
         nodes: nodes ?? this.nodes,
@@ -126,6 +133,7 @@ class CentralMirrorView {
             ? this.releases
             : releases as List<FirmwareRelease>?,
         updates: updates ?? this.updates,
+        config: config ?? this.config,
       );
 }
 
@@ -142,6 +150,12 @@ class _IdentifyAsked {
 /// central did it, otherwise why not.
 class _OtaAsked {
   final done = Completer<String?>();
+  Timer? timer;
+}
+
+/// A change of "Automação" this phone asked for.
+class _ConfigAsked {
+  final done = Completer<MirrorConfigAnswer>();
   Timer? timer;
 }
 
@@ -211,6 +225,11 @@ class CentralMirrorViewer extends StateNotifier<CentralMirrorView> {
   /// Request id → the update request this phone waits on.
   final _otaAsked = <String, _OtaAsked>{};
   int _otaRequests = 0;
+
+  /// Request id → the change of "Automação" this phone waits on. Once the
+  /// central says it heard it, its board has three attempts to answer.
+  final _configAsked = <String, _ConfigAsked>{};
+  static const configTimeout = Duration(seconds: 25);
 
   /// The account name, as last read: [dispose] must not ask for it again
   /// (the provider behind it is gone by then).
@@ -335,8 +354,14 @@ class CentralMirrorViewer extends StateNotifier<CentralMirrorView> {
   }
 
   void _onState(String payload) {
+    if (!mounted) return;
     final snapshot = decodeMirrorState(payload);
-    if (snapshot == null || !mounted) return;
+    if (snapshot == null) {
+      // The other message of this topic: the tables of "Automação".
+      final config = decodeMirrorConfig(payload);
+      if (config != null) state = state.copyWith(config: config);
+      return;
+    }
     state = state.copyWith(
       nodes: snapshot.nodes,
       link: snapshot.link,
@@ -469,8 +494,7 @@ class CentralMirrorViewer extends StateNotifier<CentralMirrorView> {
     if (central == null || me == null || !_connected || !_repo.isConnected) {
       return Future.value('Sem conexão com a nuvem.');
     }
-    final id = '${_clock().millisecondsSinceEpoch.toRadixString(36)}-'
-        '${++_otaRequests}';
+    final id = _requestId();
     try {
       _repo.publish(mirrorUserCommandTopic(central, me), payload(id));
     } catch (e) {
@@ -483,6 +507,50 @@ class CentralMirrorViewer extends StateNotifier<CentralMirrorView> {
         () => _otaDone(id, 'A central não respondeu. Ela está conectada?'));
     return asked.done.future;
   }
+
+  String _requestId() => '${_clock().millisecondsSinceEpoch.toRadixString(36)}-'
+      '${++_otaRequests}';
+
+  /// Asks the central for one change of "Automação" (§4.8): it checks who
+  /// asks (the topic), makes the change on its board and answers. Taken is
+  /// the board's word; the confirmation is the table that comes back.
+  Future<MirrorConfigAnswer> sendConfig(ConfigChange change) {
+    final central = centralId;
+    final me = _repo.identityId;
+    if (central == null || me == null || !_connected || !_repo.isConnected) {
+      return Future.value(
+          const MirrorConfigAnswer.silent('sem conexão com a nuvem'));
+    }
+    final id = _requestId();
+    try {
+      _repo.publish(mirrorUserCommandTopic(central, me),
+          encodeMirrorConfigCommand(id: id, change: change, name: _who()));
+    } catch (e) {
+      MqttLog.event('mirror config request failed: $e');
+      return Future.value(
+          const MirrorConfigAnswer.silent('não foi possível enviar o pedido'));
+    }
+    final asked = _ConfigAsked();
+    _configAsked[id] = asked;
+    asked.timer = Timer(
+        otaAnswerTimeout,
+        () => _configDone(
+            id,
+            const MirrorConfigAnswer.silent(
+                'a Central não respondeu · ela está conectada?')));
+    return asked.done.future;
+  }
+
+  void _configDone(String id, MirrorConfigAnswer answer) {
+    final asked = _configAsked.remove(id);
+    if (asked == null) return;
+    asked.timer?.cancel();
+    if (!asked.done.isCompleted) asked.done.complete(answer);
+    MqttLog.event('mirror config $id: ${answer.words ?? 'ok'}');
+  }
+
+  /// Everything the central holds, sent again (a table that did not come).
+  void askAgain() => _ping(hello: true);
 
   void _otaDone(String id, String? refused) {
     final asked = _otaAsked.remove(id);
@@ -516,6 +584,30 @@ class CentralMirrorViewer extends StateNotifier<CentralMirrorView> {
         _identifyDone(event.mac, MirrorIdentifyOutcome.notConfirmed);
       case MirrorEventKind.command:
         _onCommand?.call(event.mac, event.arg, event.text);
+      case MirrorEventKind.configAnswer:
+        final asked = _configAsked[event.mac];
+        if (asked == null) return;
+        switch (event.arg) {
+          case MirrorOtaAnswer.working:
+            asked.timer?.cancel();
+            asked.timer = Timer(
+                configTimeout,
+                () => _configDone(
+                    event.mac,
+                    const MirrorConfigAnswer.silent(
+                        'a Central não disse se a mudança foi feita · '
+                        'confira antes de repetir')));
+          case MirrorOtaAnswer.started:
+            _configDone(event.mac, const MirrorConfigAnswer.taken());
+          case MirrorOtaAnswer.boardSilent:
+            _configDone(
+                event.mac,
+                MirrorConfigAnswer.silent(
+                    event.text ?? MirrorConfigAnswer.boardSilent));
+          default:
+            _configDone(event.mac,
+                MirrorConfigAnswer.refused(event.text ?? 'sem dizer o motivo'));
+        }
       case MirrorEventKind.testAnswer:
         // Started or refused at once: no "working" for a test.
         _otaDone(
@@ -606,6 +698,12 @@ class CentralMirrorViewer extends StateNotifier<CentralMirrorView> {
     for (final id in _otaAsked.keys.toList()) {
       _otaDone(id, 'A tela foi fechada antes da resposta.');
     }
+    for (final id in _configAsked.keys.toList()) {
+      _configDone(
+          id,
+          const MirrorConfigAnswer.silent(
+              'a tela foi fechada antes da resposta'));
+    }
     _cancelSubs();
     final id = centralId;
     if (_foreground) _unwatch(); // in the background it was already said
@@ -674,6 +772,9 @@ TopologyNode _copy(
       alarmCode: n.alarmCode,
       alarmTempTenths: n.alarmTempTenths,
       sensorWet: n.sensorWet,
+      caps: n.caps,
+      limitWarnings: n.limitWarnings,
+      sounderMode: n.sounderMode,
     );
 
 /// The mirror of the viewed central; rebuilt (and the old one unsubscribed)

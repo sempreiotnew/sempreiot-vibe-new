@@ -203,8 +203,11 @@ void main() {
       // "Escolher dispositivos" lists every device with its tick, in the
       // zone's own box.
       expect(find.byType(Checkbox), findsNothing);
-      await reveal(tester, find.byTooltip('Escolher dispositivos').first);
-      await tester.tap(find.byTooltip('Escolher dispositivos').first);
+      // The counters stand above the list: on a phone on its side the first
+      // zone is built, but below the fold.
+      final pick = find.byTooltip('Escolher dispositivos', skipOffstage: false);
+      await reveal(tester, pick.first);
+      await tester.tap(pick.first);
       await tester.pump(const Duration(milliseconds: 50));
       expect(tester.takeException(), isNull);
       expect(find.byType(Checkbox), findsWidgets);
@@ -691,8 +694,9 @@ void main() {
       await close(tester);
     });
 
-    testWidgets('not for a unit that takes no limits, nor on a phone',
-        (tester) async {
+    testWidgets(
+        'not for a unit that takes no limits; on a phone, once the central '
+        'sent its table', (tester) async {
       await pump(tester, const Size(800, 1280), home: opener(siren));
       await menu(tester);
       expect(find.text('Abrir dispositivo'), findsOneWidget);
@@ -701,9 +705,13 @@ void main() {
 
       await pump(tester, const Size(800, 1280),
           home: opener(rack), phone: true);
+      hold(tester, const LimitTable.unknown());
       await menu(tester);
       expect(find.text('Abrir dispositivo'), findsOneWidget);
       expect(find.byKey(button), findsNothing);
+      hold(tester, const LimitTable(rev: 2, zones: {1: warm}));
+      await tester.pump();
+      expect(find.byKey(button), findsOneWidget);
       await close(tester);
     });
   });

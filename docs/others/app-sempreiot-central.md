@@ -582,8 +582,27 @@ Every short message that answers an action — "Nome atualizado.", "Sub ID copia
 ### Automação — O que acontece e Ações (2026-12-01, protocol 3.18)
 
 Phase 4 brief §9.3, §9.4, §9.8, §9.10, §9.12, §9.13; protocol §14.3–§14.13, §7.3 `OUT_STATE`. **Written
-2026-12-01, tested with fakes only — not run against a board, not run on a tablet.** Central build only
-(the drawer item is behind `AppConfig.isCentral`); the phone / web side is not built.
+2026-12-01, tested with fakes only — not run against a board, not run on a tablet.**
+
+**2026-12-16 — Automação on a user's phone, and three changes of the screens** (tested with fakes; not run on
+devices):
+
+- **The same screens over the mirror** (`docs/cloud/central-mirror.md` §4.8), in the drawer of a viewed central.
+  Every user with access sees them; an Administrador or the Master changes them, with no PIN (the level granted
+  on that central stands for it). The save controllers send through `configLinkProvider`: the cable on the
+  tablet (`CableConfigLink`), the cloud on a phone (`MirrorConfigLink`); the tablet carries a phone's change out
+  in `remote_config.dart`. Who may edit, and why not now: `config_access_provider.dart`.
+- **The counters stand at the top of Zonas** (`ConfigStats`), no longer over Fluxo de Regras, which is the canvas
+  and the view switch only.
+- **In Frases a tap anywhere on a card opens the rule**; its switch and "Testar sem som" keep their own taps.
+- **A rule opened from the canvas goes back to the canvas** (the bar's "Voltar ao fluxo" and the system's Back),
+  to the full screen when it was opened there.
+- **A rule opens when it is tapped, at any width**: on a wide screen (≥ 1000) the list has the whole tab until
+  then, and the editor opens beside it, with "Voltar às regras". It used to stand there from the start with the
+  first rule in it, so a tap on that rule seemed to do nothing.
+- **The wheel and the trackpad** (`WheelStop`, `lib/shared/widgets/wheel_stop.dart`): a page inside a pager of
+  tabs, or a canvas inside a page, keeps them to itself. On the web the sideways part of a trackpad gesture moved
+  the tabs, which snapped back (the screen trembled), and the page scrolled under the rules' canvas.
 
 **2026-12-14 — the sending sheet, the date of a confirmation, "Fluxo de Regras"** (tested with fakes; not run
 against a board):
@@ -619,7 +638,7 @@ against a board):
 - **Fluxo de Regras** — a view of "O que acontece", beside Frases and Mapa (`rule_flow.dart`, `RulesView.fluxo`),
   after the product owner's prototype and review (2026-12-14). It has the whole tab at any width — **no editor
   beside it** (editing is Frases):
-  - **The counters** (`RuleFlowStats`) over it: devices not retired, zones, rules and how many are on, alarms held
+  - **The counters** (`RuleFlowStats`; at the top of Zonas since 2026-12-16): devices not retired, zones, rules and how many are on, alarms held
     on the panel now — all read from what the tablet holds.
   - **Changes of 2026-12-14 (evening), asked by the product owner:**
     - The screen is called **"Automação"** (drawer, bar, the "?" is "Sobre a automação"); it was "Configuração do
@@ -652,11 +671,33 @@ against a board):
     rule picked and its editor open. A box draws four devices; **"+N dispositivos" opens it** and "mostrar menos"
     closes it. Its bar has **Buscar dispositivo** (every box opens and who is not named is dimmed), **− 100% +**,
     **Centralizar e ajustar** (a target icon) and **Tela cheia** (`RuleFlowFullScreen`: the canvas alone on the
-    whole screen over the same live rows; its button leaves, and a rule tapped there leaves and opens in Frases);
+    whole screen over the same live rows; its button leaves, and a rule tapped there opens its editor, whose Back returns there);
     the canvas itself takes pinch and drag (`InteractiveViewer`, 30 %–300 %). It opens
     fitted to the width — never sideways scrolling —, is as tall as the rules need up to 70 % of the screen (past
     that it pans), and fits again when a box is opened, a rule is added or the screen turns. The lines say who is
-    linked to whom: nothing is animated, nothing is shown as sent.
+    linked to whom; what moves over them is the next item.
+  - **What moves on the canvas (2026-12-15, asked by the product owner)** — one line over it says which of the two
+    it is, and they never mix (`rule_flow_motion.dart`, one painter over both pictures, flow and tree):
+    - **"DEMONSTRAÇÃO"**, the default: packets go round steadily — a device that can trigger the rule (they take
+      turns) → the rule → the action → each siren. Only for a rule **the Central holds as shown**, switched on, with
+      who triggers and who sounds. Its colour (`ruleDemoColor`, indigo) is none of the LED language nor of an alarm;
+      the devices' LEDs stay the real ones. **Nothing is sent.** "Pausar" holds it (`ruleFlowPausedProvider`); a
+      system set to reduce motion shows none.
+    - **"AO VIVO"**, by itself when something real goes on; the demonstration then stops. A rule is drawn as run
+      **only from the Central's `RULE_EVENT`** (protocol §14.12, read back from the event history:
+      `rule_live_provider.dart`, `domain/rules/rule_runs.dart`): the canvas goes to it, the others fade, its steps are
+      played once, slower than they were, and stay lit; "Rever" plays them again. The line has the time the report
+      arrived. The rule says Disparou / Terminou / Condição falsa / Sem sirene. Each siren says its **own** state:
+      **Tocando** (its `OUT_STATE`), **Acionada** (held in its alarm, silent), **Enviado** (the Central sent it; it did
+      not say it rings), **Sem envio** (this rule did not send to it), **Não informado** (the report names 16 at most).
+    - A rule stays "ao vivo" at least 20 s; then while the fire alarm it answered is held, a siren of its rings or is
+      held ("até o rearme"), its time runs ("por um tempo"), or its warning lasts ("enquanto durar"). An alarm raised
+      after the report is another one, never that run.
+    - `RULE_EVENT` is not acknowledged: with a fire alarm or a ringing siren and no report, the line says that no rule
+      was informed by the Central — the canvas never guesses which one ran. The floor (rule 0) has no box: it is said on
+      the line alone.
+    Tests: `test/central/rule_runs_test.dart`, "Demonstração" / "Ao vivo" in `rules_tab_test.dart`. Not run against a
+    real Central yet.
   - Not drawn, because the system does not have them: the prototype's "Send Notification (Email + App)" and its
     "Smoke level ≥ 70 %" condition.
   Pictures: `RULES_PNG_DIR=/dir flutter test test/central/rules_tab_test.dart --plain-name "PNG: Fluxo"` (run alone:

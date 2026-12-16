@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../application/central_mirror_viewer.dart';
 import '../../application/sensor_limits_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/limits/sensor_limits.dart';
@@ -249,8 +250,10 @@ class _LimitSendSheetState extends ConsumerState<LimitSendSheet> {
     } else if (!_started) {
       headline = 'Enviando à Central…';
     } else if (_resendFailed) {
-      headline = 'A Central não respondeu à nova tentativa. '
-          'Verifique o cabo USB e toque em Tentar de novo.';
+      headline = ref.watch(mirrorViewOnlyProvider)
+          ? 'A Central não fez a nova tentativa. Toque em Tentar de novo.'
+          : 'A Central não respondeu à nova tentativa. '
+              'Verifique o cabo USB e toque em Tentar de novo.';
       bad = true;
     } else if (failed > 0) {
       final who = failed == 1

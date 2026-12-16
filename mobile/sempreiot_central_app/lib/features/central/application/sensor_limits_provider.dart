@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/database/app_database.dart';
 import '../domain/limits/sensor_limits.dart';
 import '../domain/safr/safr_v2_payloads.dart';
+import 'central_mirror_viewer.dart';
+import 'config_link.dart';
 import 'credentials_admin_provider.dart';
 import 'safr_downlink_provider.dart';
 import 'topology_provider.dart';
@@ -25,6 +27,11 @@ final _limitMetaProvider = StreamProvider<({int rev, DateTime? at})?>(
 
 /// The board's limit table as the tablet holds it.
 final limitTableProvider = Provider<LimitTable>((ref) {
+  if (ref.watch(viewedCentralProvider) != null) {
+    // A phone viewing a central: its table, through the mirror.
+    return ref.watch(centralMirrorProvider.select((v) => v.config?.limits)) ??
+        const LimitTable.unknown();
+  }
   final rows = ref.watch(_limitRowsProvider).valueOrNull;
   final meta = ref.watch(_limitMetaProvider).valueOrNull;
   final rev = meta?.rev;
@@ -161,7 +168,7 @@ LimitSaveStatus limitSaveStatus({
       LimitAck.refused =>
         LimitSaveStatus(phase: LimitSavePhase.refused, refusal: save.refusal),
       LimitAck.noAnswer =>
-        const LimitSaveStatus(phase: LimitSavePhase.noAnswer),
+        LimitSaveStatus(phase: LimitSavePhase.noAnswer, refusal: save.refusal),
       LimitAck.noTable => const LimitSaveStatus(phase: LimitSavePhase.noTable),
       _ => const LimitSaveStatus(phase: LimitSavePhase.sending),
     };
@@ -212,6 +219,20 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
   Map<LimitTarget, LimitSave> build() {
     ref.listen<LimitTable>(
         limitTableProvider, (_, table) => _tableChanged(table));
+    // On a phone: another central opened has other saves, and the units'
+    // flags come with the snapshots (the tablet's ingest tells the rest).
+    if (ref.watch(viewedCentralProvider) != null) {
+      ref.listen<List<TopologyNode>>(topologyProvider, (prev, next) {
+        final before = {
+          for (final n in prev ?? const <TopologyNode>[]) n.mac: n.pendingLimits
+        };
+        for (final n in next) {
+          if (before[n.mac] != null && before[n.mac] != n.pendingLimits) {
+            pendingLimitsChanged(n.mac, n.pendingLimits);
+          }
+        }
+      });
+    }
     ref.onDispose(() {
       _ask?.cancel();
       _settle?.cancel();
@@ -222,24 +243,19 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
   /// SET_LIMIT. The result is the board's ACK; the confirmation is the
   /// table that comes back (watched through [limitTableProvider]).
   Future<LifecycleResult> save(
-      LimitTarget target, SafrLimitValues values, EditorRole role) {
-    return _send(
-        target,
-        values,
-        role,
-        () =>
-            ref.read(safrDownlinkProvider).sendSetLimit(target.limit(values)));
+      LimitTarget target, SafrLimitValues values, EditorRole role,
+      {String? actor}) {
+    return _send(target, values, role,
+        () => ref.read(configLinkProvider).setLimit(target, values),
+        actor: actor);
   }
 
   /// DEL_LIMIT: a unit back to its zone's default.
-  Future<LifecycleResult> remove(LimitTarget target, EditorRole role) {
-    return _send(
-        target,
-        null,
-        role,
-        () => ref
-            .read(safrDownlinkProvider)
-            .sendDelLimit(zoneId: target.zoneId, mac: target.mac));
+  Future<LifecycleResult> remove(LimitTarget target, EditorRole role,
+      {String? actor}) {
+    return _send(target, null, role,
+        () => ref.read(configLinkProvider).deleteLimit(target),
+        actor: actor);
   }
 
   /// An attempt more of the save this session made for [target]: the same
@@ -251,11 +267,15 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
   Future<LifecycleResult?> resend(LimitTarget target) async {
     final values = state[target]?.values;
     if (values == null) return null;
-    return ref.read(safrDownlinkProvider).sendSetLimit(target.limit(values));
+    return ref.read(configLinkProvider).setLimit(target, values, again: true);
   }
 
   Future<LifecycleResult> _send(LimitTarget target, SafrLimitValues? values,
-      EditorRole role, Future<LifecycleResult> Function() send) async {
+      EditorRole role, Future<LifecycleResult> Function() send,
+      {String? actor}) async {
+    // A phone keeps no audit: the central that made the change does. Asked
+    // now, not after the answer: the user may have left that central by then.
+    final remote = ref.read(viewedCentralProvider) != null;
     // Units already waiting for limits are being sent them: their clear
     // counts from now.
     final armed = {
@@ -274,12 +294,15 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
       _put(current.copyWith(
         ack: r.ok
             ? LimitAck.ok
-            : r.detail == null
+            : r.isSilent
                 ? LimitAck.noAnswer
                 : LimitAck.refused,
-        refusal: r.ok || r.detail == null || r.detail == SafrAckDetail.none
+        refusal: r.ok
             ? null
-            : r.detail!.label,
+            : r.words ??
+                (r.detail == null || r.detail == SafrAckDetail.none
+                    ? null
+                    : r.detail!.label),
       ));
       _tableChanged(ref.read(limitTableProvider));
       // ACKed and no table yet: ask for it once (the pages may have been
@@ -289,8 +312,9 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
         _askAgain();
       }
     }
+    if (remote) return r;
     await ref.read(appDatabaseProvider).addAudit(
-      role.auditName,
+      actor ?? role.auditName,
       values == null ? 'limit_delete' : 'limit_set',
       {
         'target': '$target',
@@ -329,7 +353,7 @@ class LimitSaveController extends Notifier<Map<LimitTarget, LimitSave>> {
         return;
       }
       _asked++;
-      ref.read(safrDownlinkProvider).sendGetLimits();
+      ref.read(configLinkProvider).askLimits();
       _askAgain();
     });
   }

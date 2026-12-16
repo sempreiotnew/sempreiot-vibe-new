@@ -5,6 +5,8 @@ import '../../../core/database/app_database.dart';
 import '../domain/labels/zone_in_use.dart';
 import '../domain/safr/safr_v2_payloads.dart';
 import 'cause_rules_provider.dart';
+import 'central_mirror_viewer.dart';
+import 'config_link.dart';
 import 'credentials_admin_provider.dart';
 import 'device_labels_provider.dart';
 import 'safr_downlink_provider.dart';
@@ -74,29 +76,37 @@ class SetupSaveController extends TableSaveController<SetupKey, Object> {
 
   SafrDownlink get _link => ref.read(safrDownlinkProvider);
 
+  /// What a phone may change too ("Automação"); the rest is the tablet's.
+  ConfigLink get _config => ref.read(configLinkProvider);
+
   Future<LifecycleResult> saveLabel(
-          SafrLabelKind kind, int id, String name, EditorRole role) =>
+          SafrLabelKind kind, int id, String name, EditorRole role,
+          {String? actor}) =>
       _save(SetupKey.label(kind, id), name, role,
-          () => _link.sendSetLabel(kind, id, name));
+          () => _config.setLabel(kind, id, name),
+          actor: actor);
 
   Future<LifecycleResult> deleteLabel(
-          SafrLabelKind kind, int id, EditorRole role) =>
+          SafrLabelKind kind, int id, EditorRole role,
+          {String? actor}) =>
       _save(SetupKey.label(kind, id), null, role, () async {
-        final r = await _link.sendDelLabel(kind, id);
+        final r = await _config.deleteLabel(kind, id);
         // The label table comes by itself; the retired units that still
         // carried it are let go on the Central too: its device table.
         if (r.ok) await askTable();
         return r;
-      });
+      }, actor: actor);
 
   Future<LifecycleResult> rename(String mac, String name, EditorRole role) =>
       _save(SetupKey.unit(SetupWhat.name, mac), name, role,
           () => _link.sendSetDevice(mac, name));
 
   Future<LifecycleResult> place(
-          String mac, int zoneId, int addressId, EditorRole role) =>
+          String mac, int zoneId, int addressId, EditorRole role,
+          {String? actor}) =>
       _save(SetupKey.unit(SetupWhat.place, mac), (zoneId, addressId), role,
-          () => _link.sendSetDeviceIds(mac, zoneId, addressId));
+          () => _config.place(mac, zoneId, addressId),
+          actor: actor);
 
   Future<LifecycleResult> retire(String mac, EditorRole role) => _save(
       SetupKey.unit(SetupWhat.retired, mac),
@@ -143,9 +153,10 @@ class SetupSaveController extends TableSaveController<SetupKey, Object> {
       });
 
   Future<LifecycleResult> _save(SetupKey key, Object? value, EditorRole role,
-      Future<LifecycleResult> Function() by) {
+      Future<LifecycleResult> Function() by,
+      {String? actor}) {
     _fresh.remove(key);
-    return send(key, value, role, by);
+    return send(key, value, role, by, actor: actor);
   }
 
   /// The Central's device table arrived complete and is stored.
@@ -169,7 +180,10 @@ class SetupSaveController extends TableSaveController<SetupKey, Object> {
       ref.read(topologyProvider).where((n) => n.mac == mac).firstOrNull;
 
   @override
-  bool fresh(SetupKey id) => _fresh.contains(id);
+  bool fresh(SetupKey id) =>
+      // On a phone every table is the central's word, sent because it
+      // changed: there is no arrival of the same one to wait for.
+      ref.read(viewedCentralProvider) != null || _fresh.contains(id);
 
   @override
   Object? held(SetupKey id) {
@@ -196,7 +210,7 @@ class SetupSaveController extends TableSaveController<SetupKey, Object> {
   /// does not come by itself after a change to a unit: asked for at once,
   /// and once for changes sent one right after the other.
   @override
-  Future<void> askTable() => _link.sendGetDeviceTable();
+  Future<void> askTable() => _config.askDevices();
 
   @override
   Duration get firstAsk => const Duration(milliseconds: 300);

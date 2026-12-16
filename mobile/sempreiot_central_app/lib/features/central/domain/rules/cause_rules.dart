@@ -567,6 +567,9 @@ class TableSyncStatus {
   /// When the Central confirmed it: the table that answered this
   /// session's save, else the last table the Central sent.
   final DateTime? at;
+
+  /// Why it was refused; with [TableSyncPhase.noAnswer], what a phone was
+  /// told of who did not answer (null on the tablet: its cable).
   final String? refusal;
 
   /// A rule the Central holds switched off.
@@ -586,8 +589,9 @@ class TableSyncStatus {
       TableSyncPhase.sending => 'Enviando à Central…',
       TableSyncPhase.refused =>
         'A Central recusou${refusal == null ? '' : ': $refusal'}.',
-      TableSyncPhase.noAnswer =>
-        'A Central não respondeu. Verifique o cabo USB e tente de novo.',
+      TableSyncPhase.noAnswer => refusal == null
+          ? 'A Central não respondeu. Verifique o cabo USB e tente de novo.'
+          : 'Sem confirmação: $refusal.',
       TableSyncPhase.noTable =>
         'A Central aceitou, mas não devolveu a tabela para conferir. '
             'Salve de novo.',

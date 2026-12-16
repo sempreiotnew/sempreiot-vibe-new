@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
 import '../../../../shared/widgets/pin_pad.dart';
+import '../../application/central_mirror_viewer.dart';
+import '../../application/config_access_provider.dart';
 import '../../application/credentials_admin_provider.dart';
 
 /// PIN challenge that identifies the operator: the Master PIN or the
@@ -130,6 +132,13 @@ Future<EditorRole?> requestEditorRole(
   BuildContext context, {
   required String subtitle,
 }) {
+  // A user's phone viewing a central: the level the account was granted
+  // there stands for the PIN (and the central checks it again); null = it
+  // only looks.
+  final container = ProviderScope.containerOf(context, listen: false);
+  if (container.read(viewedCentralProvider) != null) {
+    return Future.value(container.read(viewedEditorRoleProvider));
+  }
   return Navigator.of(context).push<EditorRole>(
     MaterialPageRoute<EditorRole>(
       builder: (ctx) => Scaffold(

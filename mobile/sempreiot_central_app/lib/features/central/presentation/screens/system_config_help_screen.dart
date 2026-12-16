@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
+import '../../application/central_mirror_viewer.dart';
+import '../../application/config_access_provider.dart';
 import '../../application/credentials_admin_provider.dart';
 import '../../application/serial_link_provider.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
@@ -38,6 +40,11 @@ class SystemConfigHelpScreen extends ConsumerWidget {
           AppColors.error
         ),
     };
+    // A user's phone viewing a central: the same screen, its own facts.
+    final remote = ref.watch(mirrorViewOnlyProvider);
+    final linkDown = ref.watch(configLinkDownProvider);
+    final readOnly = ref.watch(configRoleBlockProvider);
+    final level = ref.watch(viewedCentralLevelProvider);
     return Scaffold(
       backgroundColor: context.bgColor,
       appBar: AppBar(
@@ -64,37 +71,73 @@ class SystemConfigHelpScreen extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const _Heading('Agora'),
-                  _Item(
-                    key: keyLink,
-                    icon: Icons.usb_rounded,
-                    color: linkColor,
-                    title: linkText,
-                    text: 'Tudo o que se salva aqui vai para a Central pelo '
-                        'cabo USB. Sem a Central conectada, dá para ver, mas '
-                        'não para mudar.',
-                  ),
-                  _Item(
-                    key: keyRole,
-                    icon: role == null
-                        ? Icons.lock_outline_rounded
-                        : Icons.lock_open_rounded,
-                    color: role == null
-                        ? context.textSecondary
-                        : AppColors.secondary,
-                    title: role == null
-                        ? 'Edição bloqueada'
-                        : 'Edição liberada · ${role.label}',
-                    text: 'Ver é livre. Mudar pede o PIN do Master ou do '
-                        'Nível 4.',
-                  ),
+                  if (remote) ...[
+                    _Item(
+                      key: keyLink,
+                      icon: Icons.cloud_outlined,
+                      color: linkDown == null
+                          ? AppColors.success
+                          : AppColors.error,
+                      title: linkDown == null
+                          ? 'Ao vivo pela internet'
+                          : 'Só leitura agora',
+                      text: linkDown ??
+                          'O que se salva aqui vai para a Central, que faz a '
+                              'alteração na placa e devolve a tabela. Com a '
+                              'Central sem internet, dá para ver, mas não '
+                              'para mudar: nada fica na fila.',
+                    ),
+                    _Item(
+                      key: keyRole,
+                      icon: readOnly == null
+                          ? Icons.lock_open_rounded
+                          : Icons.lock_outline_rounded,
+                      color: readOnly == null
+                          ? AppColors.secondary
+                          : context.textSecondary,
+                      title: readOnly == null
+                          ? 'Edição liberada · ${level!.label}'
+                          : 'Só leitura'
+                              '${level == null ? '' : ' · ${level.label}'}',
+                      text: 'Ver é para todos com acesso a esta Central. '
+                          'Mudar é do Administrador e do Master. Cada '
+                          'alteração fica registrada na Central com o seu '
+                          'nome.',
+                    ),
+                  ],
+                  if (!remote)
+                    _Item(
+                      key: keyLink,
+                      icon: Icons.usb_rounded,
+                      color: linkColor,
+                      title: linkText,
+                      text: 'Tudo o que se salva aqui vai para a Central pelo '
+                          'cabo USB. Sem a Central conectada, dá para ver, mas '
+                          'não para mudar.',
+                    ),
+                  if (!remote)
+                    _Item(
+                      key: keyRole,
+                      icon: role == null
+                          ? Icons.lock_outline_rounded
+                          : Icons.lock_open_rounded,
+                      color: role == null
+                          ? context.textSecondary
+                          : AppColors.secondary,
+                      title: role == null
+                          ? 'Edição bloqueada'
+                          : 'Edição liberada · ${role.label}',
+                      text: 'Ver é livre. Mudar pede o PIN do Master ou do '
+                          'Nível 4.',
+                    ),
                   const _Heading('Como funciona'),
                   _Item(
                     icon: Icons.wifi_off_rounded,
                     color: context.textSecondary,
                     title: 'Funciona sem internet',
                     text: 'Zonas, regras, ações e limites ficam guardados na '
-                        'Central, que os executa sozinha. A internet nunca é '
-                        'necessária.',
+                        'Central, que os executa sozinha. A internet só serve '
+                        'para ver e mudar de longe.',
                   ),
                   const _Item(
                     key: keyFloor,
@@ -130,8 +173,11 @@ class SystemConfigHelpScreen extends ConsumerWidget {
                     title: 'Fluxo de Regras',
                     text: 'Todas as regras desenhadas: quem dispara → a '
                         'regra → a ação → quem toca. Toque em uma regra para '
-                        'abri-la. As linhas mostram quem está ligado a quem, '
-                        'não que algo foi enviado.',
+                        'abri-la. Em "Demonstração" o movimento só mostra '
+                        'como cada regra funciona: nada é enviado. Quando '
+                        'algo acontece de verdade, muda sozinho para "Ao '
+                        'vivo" e mostra o que a Central e os dispositivos '
+                        'informaram.',
                   ),
                   _Item(
                     icon: Icons.map_outlined,

@@ -38,7 +38,7 @@ class MainDrawer extends ConsumerWidget {
 
   /// USER mode only: when non-null, the drawer is the restricted menu shown
   /// while viewing that central — the tablet's tabs, Armazenamento,
-  /// Atualizar dispositivos (view only), theme and Sobre. Nothing that
+  /// Automação, Atualizar dispositivos (view only), theme and Sobre. Nothing that
   /// belongs on site: no Instalação, Acessos or Logs seriais
   /// (docs/cloud/central-mirror.md §5), and no footer.
   final String? centralId;
@@ -130,6 +130,21 @@ class MainDrawer extends ConsumerWidget {
                       },
                     ),
                   if (restricted) ...[
+                    // The central's zones, rules, actions and limits: seen
+                    // by every account with access, changed by an
+                    // Administrador or the Master (central mirror §4.8).
+                    _DrawerItem(
+                      icon: Icons.tune_rounded,
+                      label: 'Automação',
+                      onTap: () {
+                        Navigator.pop(context);
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const SystemConfigScreen(),
+                          ),
+                        );
+                      },
+                    ),
                     // The update that runs on the tablet, and its history:
                     // view only (central mirror).
                     _UpdateDevicesDrawerItem(

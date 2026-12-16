@@ -3,9 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../domain/rules/cause_rules.dart';
 import '../domain/safr/safr_v2_payloads.dart';
 import 'cause_rules_provider.dart';
+import 'central_mirror_viewer.dart';
+import 'config_access_provider.dart';
 import 'device_labels_provider.dart';
-import 'serial_link_provider.dart';
 import 'topology_provider.dart';
+
+export 'config_access_provider.dart';
 
 // What the "O que acontece" and "Ações" tabs show (phase 4 brief §9.4):
 // the Central's tables merged with what was typed here and not sent yet,
@@ -29,22 +32,14 @@ final ruleSelectionProvider = StateProvider.autoDispose<int?>((_) => null);
 /// first built-in.
 final actionSelectionProvider = StateProvider.autoDispose<int?>((_) => null);
 
-/// The cable is out: said where a table would be loading or changed. Null
-/// while the Central is connected.
-final configLinkDownProvider = Provider.autoDispose<String?>(
-    (ref) => ref.watch(serialLinkProvider) == SerialLinkStatus.connected
-        ? null
-        : 'Central desconectada: só leitura. Conecte o cabo USB para '
-            'alterar.');
-
 /// Why nothing can be changed right now; null = it can. Viewing is always
 /// possible.
 final configWriteBlockProvider = Provider.autoDispose<String?>((ref) {
-  final linkDown = ref.watch(configLinkDownProvider);
-  if (linkDown != null) return linkDown;
+  final blocked = ref.watch(configEditBlockProvider);
+  if (blocked != null) return blocked;
   if (!ref.watch(ruleTableProvider).known ||
       !ref.watch(actionTableProvider).known) {
-    return rulesNeedFirmwareText;
+    return ref.watch(configMissingTextProvider);
   }
   // A fire alarm is on: what the sirens do does not move under it
   // (2026-12-02). A limit warning does not lock (it may last for days), and
@@ -81,6 +76,19 @@ final limitWarningNowProvider = Provider.autoDispose<List<String>>((ref) => [
 const rulesNeedFirmwareText =
     'A Central ainda não enviou as regras e as ações. Se isto não mudar em '
     'alguns segundos, a Central precisa do firmware novo (protocolo 3.18).';
+
+/// The same on a phone, where the central's app may be the old one: it sends
+/// snapshots and never its tables (central-mirror.md §4.8).
+const configNeedsAppText =
+    'A Central ainda não enviou a automação. Se isto não mudar em alguns '
+    'segundos, o app da Central precisa ser atualizado.';
+
+/// What is said while a table has not come.
+final configMissingTextProvider = Provider.autoDispose<String>((ref) =>
+    ref.watch(viewedCentralProvider) != null &&
+            ref.watch(centralMirrorProvider.select((v) => v.config == null))
+        ? configNeedsAppText
+        : rulesNeedFirmwareText);
 
 /// One rule as the screens draw it.
 class RuleRow {

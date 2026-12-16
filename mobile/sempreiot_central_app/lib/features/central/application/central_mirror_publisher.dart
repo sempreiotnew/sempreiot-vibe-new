@@ -5,12 +5,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/utils/mqtt_log.dart';
+import '../domain/rules/rule_runs.dart';
 import '../domain/safr/safr_v2_payloads.dart';
 import '../../iot/domain/entities/mqtt_message_entity.dart';
 import 'alarm_latch_provider.dart';
 import 'central_iot_provider.dart';
 import '../domain/ota/firmware_release.dart';
+import 'cause_rules_provider.dart';
 import 'central_mirror_codec.dart';
+import 'central_mirror_config.dart';
 import 'central_mirror_viewer.dart' show asSuggestedRoot;
 import 'device_command_provider.dart';
 import 'device_labels_provider.dart';
@@ -19,6 +22,7 @@ import 'device_update_controller.dart';
 import 'device_update_history.dart';
 import 'device_update_source.dart';
 import 'firmware_release_provider.dart';
+import 'remote_config.dart';
 import 'remote_ota.dart';
 import 'panel_provider.dart';
 import 'remote_system_test.dart';
@@ -26,7 +30,9 @@ import 'root_advisor_provider.dart';
 import 'device_update_state.dart';
 import 'ota_push_report.dart';
 import 'ota_push_state.dart';
+import 'rule_live_provider.dart';
 import 'safr_traffic_provider.dart';
+import 'sensor_limits_provider.dart';
 import 'serial_link_provider.dart';
 import '../domain/system_test/system_test_run.dart';
 import 'system_test_provider.dart';
@@ -92,6 +98,9 @@ final mirrorWatchersProvider =
 /// - An Administrador's phone may also ask, on its own topic, for an
 ///   update, for "Testar tudo" and for TESTAR of one unit (§4.6, §4.9,
 ///   §4.10); the central checks who asks.
+/// - The tables of "Automação" (§4.8) go on a `hello` and when the board
+///   sent other ones, on the same topic as the snapshots; a change of them
+///   asked by an Administrador's phone goes through the tablet's own saves.
 ///
 /// No timer of its own: the provider calls [pump]. Never in the fire path:
 /// a failed publish is dropped, nothing waits for it.
@@ -110,6 +119,10 @@ class CentralMirrorPublisher {
         remoteOta,
     Future<String?> Function(String userIdentityId, MirrorRemoteTest command)?
         remoteTest,
+    MirrorConfig Function()? config,
+    Future<MirrorConfigAnswer> Function(
+            String userIdentityId, MirrorConfigCommand command)?
+        remoteConfig,
     void Function(List<MirrorWatcher> watchers)? onWatchers,
     List<DeviceCommandStatus> Function()? commands,
     DateTime Function()? clock,
@@ -124,6 +137,8 @@ class CentralMirrorPublisher {
         _otaOffer = otaOffer,
         _remoteOta = remoteOta,
         _remoteTest = remoteTest,
+        _config = config,
+        _remoteConfig = remoteConfig,
         _onWatchers = onWatchers,
         _clock = clock ?? DateTime.now;
 
@@ -175,6 +190,13 @@ class CentralMirrorPublisher {
   /// else why not. One test at a time: the handler refuses while one runs.
   final Future<String?> Function(
       String userIdentityId, MirrorRemoteTest command)? _remoteTest;
+
+  /// The tables of "Automação", as the board last sent them.
+  final MirrorConfig Function()? _config;
+
+  /// Carries out a phone's change of them (§4.8).
+  final Future<MirrorConfigAnswer> Function(
+      String userIdentityId, MirrorConfigCommand command)? _remoteConfig;
   final void Function(List<MirrorWatcher> watchers)? _onWatchers;
 
   /// The tablet's commands on the map right now (device_command_provider):
@@ -221,6 +243,11 @@ class CentralMirrorPublisher {
   DateTime? _lastOtaLookAt;
   int _otaSeq = 0;
   bool _sendingHistory = false;
+
+  bool _configHelloPending = false;
+  MirrorConfig? _lastConfig;
+  String? _lastConfigBody;
+  DateTime? _lastConfigLookAt;
 
   bool _alive(DateTime lastPing) =>
       _clock().difference(lastPing) < watchTimeout;
@@ -275,6 +302,7 @@ class CentralMirrorPublisher {
     if (ping.hello || opening) {
       _helloPending = true;
       _otaHelloPending = true;
+      _configHelloPending = true;
     }
     if (opening) MqttLog.event('mirror: a user is watching', tag: 'Central');
     if (arriving) _onWatchers?.call(watchers);
@@ -289,6 +317,11 @@ class CentralMirrorPublisher {
     final test = decodeMirrorRemoteTest(payload);
     if (test != null) {
       _userTest(userIdentityId, test);
+      return;
+    }
+    final change = decodeMirrorConfigCommand(payload);
+    if (change != null) {
+      _userConfig(userIdentityId, change);
       return;
     }
     final command = decodeMirrorRemoteOta(payload);
@@ -340,6 +373,33 @@ class CentralMirrorPublisher {
           command.id,
           refused == null ? MirrorOtaAnswer.started : MirrorOtaAnswer.refused,
           refused);
+    }());
+  }
+
+  /// A phone's change of "Automação" (§4.8). "Working" first: the board may
+  /// need its three attempts. `started` = the board took it; the table that
+  /// confirms it follows on its own.
+  void _userConfig(String userIdentityId, MirrorConfigCommand command) {
+    final handle = _remoteConfig;
+    if (handle == null) return;
+    const kind = MirrorEventKind.configAnswer;
+    _answer(kind, command.id, MirrorOtaAnswer.working, null);
+    unawaited(() async {
+      MirrorConfigAnswer answer;
+      try {
+        answer = await handle(userIdentityId, command);
+      } catch (e) {
+        answer = MirrorConfigAnswer.refused('a Central não conseguiu ($e)');
+      }
+      _answer(
+          kind,
+          command.id,
+          answer.ok
+              ? MirrorOtaAnswer.started
+              : answer.silent
+                  ? MirrorOtaAnswer.boardSilent
+                  : MirrorOtaAnswer.refused,
+          answer.words);
     }());
   }
 
@@ -431,11 +491,38 @@ class CentralMirrorPublisher {
       _batchStart = null;
       _helloPending = false;
       _otaHelloPending = false;
+      _configHelloPending = false;
       return;
     }
     _flushFrames();
     _maybeSnapshot();
     _maybeOta();
+    _maybeConfig();
+  }
+
+  /// The tables of "Automação": looked at once a second, sent when a phone
+  /// said hello or when they are not what was last sent.
+  void _maybeConfig() {
+    final source = _config;
+    if (source == null) return;
+    final now = _clock();
+    final last = _lastConfigLookAt;
+    if (last != null && now.difference(last) < snapshotGap) return;
+    _lastConfigLookAt = now;
+
+    final config = source();
+    if (!_configHelloPending && config.sameAs(_lastConfig)) return;
+    final body = encodeMirrorConfig(config);
+    if (!_configHelloPending && body == _lastConfigBody) {
+      _lastConfig = config;
+      return;
+    }
+    final id = _identityId();
+    if (id == null) return;
+    if (!_publish(mirrorStateTopic(id), body, retain: false, qos: 1)) return;
+    _configHelloPending = false;
+    _lastConfig = config;
+    _lastConfigBody = body;
   }
 
   /// The update: looked at once a second, sent when a phone said hello or
@@ -693,6 +780,10 @@ MirrorAlarm _alarmOf(MeshDevice d, LabelIndex labels) => MirrorAlarm(
 final centralMirrorPublisherProvider = Provider<void>((ref) {
   if (!AppConfig.isCentral) return;
 
+  // The last RULE_EVENTs, read from the history only while a user watches.
+  StreamSubscription<List<RuleRun>>? runsSub;
+  var runs = const <RuleRun>[];
+
   final publisher = CentralMirrorPublisher(
     identityId: () => ref.read(centralMqttRepositoryProvider).identityId,
     publish: (topic, payload, {retain = false, qos = 1}) {
@@ -737,6 +828,15 @@ final centralMirrorPublisherProvider = Provider<void>((ref) {
         ref.read(remoteOtaProvider).handle(user, command),
     remoteTest: (user, command) =>
         ref.read(remoteSystemTestProvider).handle(user, command),
+    config: () => MirrorConfig(
+      labels: ref.read(labelIndexProvider),
+      rules: ref.read(ruleTableProvider),
+      actions: ref.read(actionTableProvider),
+      limits: ref.read(limitTableProvider),
+      runs: runs,
+    ),
+    remoteConfig: (user, command) =>
+        ref.read(remoteConfigProvider).handle(user, command),
     // The same path as the tablet's own popover (device_menu.dart): the
     // command goes down; the blink starts only on the unit's own ACK. The
     // answer here is the board's (it took the command); "identify_failed"
@@ -757,8 +857,23 @@ final centralMirrorPublisherProvider = Provider<void>((ref) {
       }
       return ok;
     },
-    onWatchers: (watchers) =>
-        ref.read(mirrorWatchersProvider.notifier).state = watchers,
+    onWatchers: (watchers) {
+      ref.read(mirrorWatchersProvider.notifier).state = watchers;
+      if (watchers.isEmpty) {
+        runsSub?.cancel();
+        runsSub = null;
+      } else {
+        runsSub ??= watchRuleRuns(ref.read(appDatabaseProvider)).listen((all) {
+          final next = all.take(mirrorConfigRuns).toList();
+          // Any other event rewrites the history too: the same reports are
+          // not news.
+          if (next.length != runs.length ||
+              next.firstOrNull?.id != runs.firstOrNull?.id) {
+            runs = next;
+          }
+        });
+      }
+    },
   );
 
   // The notifier's own stream, not the StreamProvider over it: two equal
@@ -825,5 +940,6 @@ final centralMirrorPublisherProvider = Provider<void>((ref) {
     commands.cancel();
     traffic.cancel();
     identifies.cancel();
+    runsSub?.cancel();
   });
 });

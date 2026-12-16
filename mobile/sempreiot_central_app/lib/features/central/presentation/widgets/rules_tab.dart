@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -6,6 +8,7 @@ import '../../../../core/theme/theme_ext.dart';
 import '../../../../shared/widgets/app_notice.dart';
 import '../../application/cause_rules_provider.dart';
 import '../../application/device_labels_provider.dart';
+import '../../application/rule_live_provider.dart';
 import '../../application/rules_view_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/rules/cause_rules.dart';
@@ -25,6 +28,10 @@ enum RulesView {
   const RulesView(this.label);
   final String label;
 }
+
+/// Where a rule on show was opened from, when that was the canvas: "Back"
+/// returns there.
+enum _FlowOrigin { tab, fullScreen }
 
 /// "O que acontece" (phase 4 brief §9.4, §9.13; protocol §14.3–§14.7): the
 /// Central's rules as sentences, as a matrix, as a map and as a flow (who
@@ -57,8 +64,8 @@ class RulesTab extends ConsumerStatefulWidget {
   static ValueKey<String> viewKey(RulesView v) =>
       ValueKey('rules-view-${v.name}');
 
-  /// The editor sits beside the list from this width; it takes the list's
-  /// place under it. "Fluxo de Regras" has no editor beside it at any
+  /// An open rule's editor sits beside the list from this width; it takes
+  /// the list's place under it. "Fluxo de Regras" has no editor beside it at any
   /// width: the canvas takes the whole tab.
   static const twoPaneWidth = 1000.0;
 
@@ -76,10 +83,15 @@ class _RulesTabState extends ConsumerState<RulesTab>
     _ => null,
   };
 
-  /// Narrow screens: the editor is open in the list's place.
+  /// A rule is open in the editor. Until one is tapped the list has the
+  /// whole width, so that a tap is always seen to open something.
   late bool _editing = _asked != null;
   String? _mapSel;
   bool _busy = false;
+
+  /// The canvas the rule on show was tapped on; null = it was opened from
+  /// Frases, and Back leaves the screen as always.
+  _FlowOrigin? _origin;
 
   static const _what = 'as regras';
 
@@ -101,18 +113,35 @@ class _RulesTabState extends ConsumerState<RulesTab>
 
   void _pick(int id) {
     ref.read(ruleSelectionProvider.notifier).state = id;
-    setState(() => _editing = true);
+    setState(() {
+      _editing = true;
+      // Picked on the list: the way back is the list's again.
+      _origin = null;
+    });
   }
 
   /// A rule tapped on "Fluxo de Regras" opens where rules are edited:
-  /// Frases, with it picked.
-  void _openFromFlow(int id) {
+  /// Frases, with it picked. Back returns to that canvas.
+  void _openFromFlow(int id, {_FlowOrigin origin = _FlowOrigin.tab}) {
     _pick(id);
-    setState(() => _view = RulesView.frases);
+    setState(() {
+      _view = RulesView.frases;
+      _origin = origin;
+    });
   }
 
-  /// The canvas alone on the whole screen; a rule tapped there comes back
-  /// as the route's result and opens here.
+  /// Back — the app bar's, the system's or "Voltar ao fluxo" — from a rule
+  /// opened on the canvas: the canvas again, full screen if it was.
+  void _backToFlow() {
+    final origin = _origin;
+    setState(() {
+      _view = RulesView.fluxo;
+      _editing = false;
+      _origin = null;
+    });
+    if (origin == _FlowOrigin.fullScreen) _openFlowFullScreen();
+  }
+
   /// A finger on the canvas holds the page and the tabs still. Said after
   /// the pointer event is done: the canvas may be going away under it.
   void _canvasTouch(bool down) => Future.microtask(() {
@@ -120,11 +149,15 @@ class _RulesTabState extends ConsumerState<RulesTab>
         ref.read(ruleCanvasTouchProvider.notifier).state = down;
       });
 
+  /// The canvas alone on the whole screen; a rule tapped there comes back
+  /// as the route's result and opens here.
   Future<void> _openFlowFullScreen() async {
     final id = await Navigator.of(context).push<int>(
       MaterialPageRoute(builder: (_) => const RuleFlowFullScreen()),
     );
-    if (id != null && mounted) _openFromFlow(id);
+    if (id != null && mounted) {
+      _openFromFlow(id, origin: _FlowOrigin.fullScreen);
+    }
   }
 
   int get _room =>
@@ -155,6 +188,7 @@ class _RulesTabState extends ConsumerState<RulesTab>
     ref.read(ruleSelectionProvider.notifier).state = rules.first.id;
     setState(() {
       _view = RulesView.frases;
+      _origin = null;
       // One new rule opens in the editor; several are read first.
       _editing = rules.length == 1;
     });
@@ -354,7 +388,7 @@ class _RulesTabState extends ConsumerState<RulesTab>
             for (final r in rows) ...[
               RuleCard(
                 row: r,
-                selected: r.id == sel?.id,
+                selected: _editing && r.id == sel?.id,
                 causeNode:
                     r.rule.cause.isUnit ? nodeOf(r.rule.cause.mac) : null,
                 canEdit: canEdit,
@@ -409,37 +443,37 @@ class _RulesTabState extends ConsumerState<RulesTab>
           floorApplies: floorApplies,
           onPick: (mac) => setState(() => _mapSel = mac),
         ),
-      RulesView.fluxo => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            RuleFlowStats(
-              devices: nodes.where((n) => !n.retired).length,
-              zones: zones.length,
-              rules: rows.length,
-              rulesOn: rows.where((r) => r.rule.enabled).length,
-              alarms: nodes.where((n) => n.alarmLatched).length,
-            ),
-            const SizedBox(height: 12),
-            RuleFlowCanvas(
-              rows: rows,
-              nodes: nodes,
-              units: units,
-              zones: zones,
-              onPick: _openFromFlow,
-              onFullScreen: _openFlowFullScreen,
-              tree: ref.watch(ruleFlowTreeProvider),
-              onTree: (v) => ref.read(ruleFlowTreeProvider.notifier).state = v,
-              onTouch: _canvasTouch,
-              // Most of the screen, whatever its shape.
-              maxHeight: MediaQuery.sizeOf(context).height * 0.7,
-            ),
-          ],
+      RulesView.fluxo => RuleFlowCanvas(
+          rows: rows,
+          nodes: nodes,
+          units: units,
+          zones: zones,
+          onPick: _openFromFlow,
+          onFullScreen: _openFlowFullScreen,
+          tree: ref.watch(ruleFlowTreeProvider),
+          onTree: (v) => ref.read(ruleFlowTreeProvider.notifier).state = v,
+          paused: ref.watch(ruleFlowPausedProvider),
+          onPaused: (v) => ref.read(ruleFlowPausedProvider.notifier).state = v,
+          live: ref.watch(ruleLiveProvider),
+          linkDown: ref.watch(configLinkDownProvider) != null,
+          onTouch: _canvasTouch,
+          // Most of the screen, whatever its shape; on a tall one, all that
+          // the bars, the switch and the canvas's own toolbar leave.
+          maxHeight: math.max(MediaQuery.sizeOf(context).height * 0.7,
+              MediaQuery.sizeOf(context).height - 340),
         ),
     };
 
     final active = rows.where((r) => r.rule.enabled).length;
     final dirty = rows.where((r) => r.dirty && r.rule.isValid).length;
+
+    final viewSwitch = _ViewSwitch(
+      view: _view,
+      onChanged: (v) => setState(() {
+        _view = v;
+        _origin = null;
+      }),
+    );
 
     final list = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -450,10 +484,7 @@ class _RulesTabState extends ConsumerState<RulesTab>
           runSpacing: 10,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            _ViewSwitch(
-              view: _view,
-              onChanged: (v) => setState(() => _view = v),
-            ),
+            viewSwitch,
             Text('Começar de um modelo:',
                 style: TextStyle(color: context.textSecondary, fontSize: 13)),
             RuleChoice(
@@ -554,18 +585,35 @@ class _RulesTabState extends ConsumerState<RulesTab>
             onDelete: () => _delete(sel),
           );
 
-    return LayoutBuilder(builder: (context, c) {
-      // "Fluxo de Regras" has the whole tab, at any width: no editor.
+    final layout = LayoutBuilder(builder: (context, c) {
+      // "Fluxo de Regras" has the whole tab, at any width: the canvas and
+      // the switch, nothing else (2026-12-16).
       if (_view == RulesView.fluxo) {
         return SingleChildScrollView(
           physics: ref.watch(ruleCanvasTouchProvider)
               ? const NeverScrollableScrollPhysics()
               : null,
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-          child: list,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Align(alignment: Alignment.centerLeft, child: viewSwitch),
+              const SizedBox(height: 12),
+              view,
+            ],
+          ),
         );
       }
-      if (c.maxWidth >= RulesTab.twoPaneWidth) {
+      final open = _editing && sel != null;
+      final back = RuleBackBar(
+        key: RulesTab.keyBack,
+        label: _origin == null ? 'Voltar às regras' : 'Voltar ao fluxo',
+        onBack: _origin == null
+            ? () => setState(() => _editing = false)
+            : _backToFlow,
+      );
+      if (open && c.maxWidth >= RulesTab.twoPaneWidth) {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -578,25 +626,26 @@ class _RulesTabState extends ConsumerState<RulesTab>
             SizedBox(
               width: c.maxWidth >= 1200 ? 420 : 380,
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(8, 16, 16, 24),
-                child: editor,
+                // Another rule starts from its top.
+                key: ValueKey('rule-pane-${sel.id}'),
+                padding: const EdgeInsets.fromLTRB(8, 4, 16, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [back, editor],
+                ),
               ),
             ),
           ],
         );
       }
       // Narrow: the editor takes the list's place, with the way back.
-      if (_editing && sel != null) {
+      if (open) {
         return SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              RuleBackBar(
-                key: RulesTab.keyBack,
-                label: 'Voltar às regras',
-                onBack: () => setState(() => _editing = false),
-              ),
+              back,
               editor,
             ],
           ),
@@ -607,6 +656,15 @@ class _RulesTabState extends ConsumerState<RulesTab>
         child: list,
       );
     });
+
+    // Only a rule opened on the canvas holds Back, to return there.
+    return PopScope(
+      canPop: _origin == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _origin != null) _backToFlow();
+      },
+      child: layout,
+    );
   }
 }
 
@@ -691,6 +749,10 @@ class RuleFlowFullScreen extends ConsumerWidget {
           onFullScreen: () => Navigator.of(context).pop(),
           tree: ref.watch(ruleFlowTreeProvider),
           onTree: (v) => ref.read(ruleFlowTreeProvider.notifier).state = v,
+          paused: ref.watch(ruleFlowPausedProvider),
+          onPaused: (v) => ref.read(ruleFlowPausedProvider.notifier).state = v,
+          live: ref.watch(ruleLiveProvider),
+          linkDown: ref.watch(configLinkDownProvider) != null,
         ),
       ),
     );

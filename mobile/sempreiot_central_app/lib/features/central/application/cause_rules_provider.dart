@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/database/app_database.dart';
 import '../domain/rules/cause_rules.dart';
 import '../domain/safr/safr_v2_payloads.dart';
+import 'central_mirror_viewer.dart';
+import 'config_link.dart';
 import 'credentials_admin_provider.dart';
 import 'device_command_provider.dart';
 import 'safr_downlink_provider.dart';
@@ -33,7 +35,13 @@ final _tableMetaProvider =
 
 /// The board's rule table as the tablet holds it. Unknown until the board
 /// answered GET_RULES once — a board that never does runs older firmware.
+/// On a phone viewing a central: that central's table, as its mirror sent
+/// it (docs/cloud/central-mirror.md §4.8); so is every table below.
 final ruleTableProvider = Provider<RuleTable>((ref) {
+  if (ref.watch(viewedCentralProvider) != null) {
+    return ref.watch(centralMirrorProvider.select((v) => v.config?.rules)) ??
+        const RuleTable.unknown();
+  }
   final rows = ref.watch(_ruleRowsProvider).valueOrNull;
   final meta = ref.watch(_tableMetaProvider(ruleTableMetaKey)).valueOrNull;
   if (rows == null || meta == null) return const RuleTable.unknown();
@@ -45,6 +53,10 @@ final ruleTableProvider = Provider<RuleTable>((ref) {
 
 /// The board's user actions as the tablet holds them.
 final actionTableProvider = Provider<ActionTable>((ref) {
+  if (ref.watch(viewedCentralProvider) != null) {
+    return ref.watch(centralMirrorProvider.select((v) => v.config?.actions)) ??
+        const ActionTable.unknown();
+  }
   final rows = ref.watch(_actionRowsProvider).valueOrNull;
   final meta = ref.watch(_tableMetaProvider(actionTableMetaKey)).valueOrNull;
   if (rows == null || meta == null) return const ActionTable.unknown();
@@ -113,7 +125,8 @@ TableSyncStatus? tableSyncStatus<T>({
       return switch (save.ack) {
         TableAck.refused =>
           TableSyncStatus(TableSyncPhase.refused, refusal: save.refusal),
-        TableAck.noAnswer => const TableSyncStatus(TableSyncPhase.noAnswer),
+        TableAck.noAnswer =>
+          TableSyncStatus(TableSyncPhase.noAnswer, refusal: save.refusal),
         TableAck.noTable => const TableSyncStatus(TableSyncPhase.noTable),
         _ => const TableSyncStatus(TableSyncPhase.sending),
       };
@@ -132,11 +145,17 @@ String _hex(List<int> b) =>
 /// SET_RULE / DEL_RULE of this session. The result of a call is the board's
 /// ACK; the confirmation is the RULE_TABLE that comes back.
 class RuleSaveController extends TableSaveController<int, SafrRule> {
-  Future<LifecycleResult> save(SafrRule rule, EditorRole role) => send(rule.id,
-      rule, role, () => ref.read(safrDownlinkProvider).sendSetRule(rule));
+  Future<LifecycleResult> save(SafrRule rule, EditorRole role,
+          {String? actor}) =>
+      send(
+          rule.id, rule, role, () => ref.read(configLinkProvider).setRule(rule),
+          actor: actor);
 
-  Future<LifecycleResult> remove(int ruleId, EditorRole role) => send(ruleId,
-      null, role, () => ref.read(safrDownlinkProvider).sendDelRule(ruleId));
+  Future<LifecycleResult> remove(int ruleId, EditorRole role,
+          {String? actor}) =>
+      send(ruleId, null, role,
+          () => ref.read(configLinkProvider).deleteRule(ruleId),
+          actor: actor);
 
   @override
   SafrRule? held(int id) => ref.read(ruleTableProvider).byId(id);
@@ -146,7 +165,7 @@ class RuleSaveController extends TableSaveController<int, SafrRule> {
       ref.listen<RuleTable>(ruleTableProvider, (_, __) => onChange());
 
   @override
-  Future<void> askTable() => ref.read(safrDownlinkProvider).sendGetRules();
+  Future<void> askTable() => ref.read(configLinkProvider).askRules();
 
   @override
   (String, Map<String, Object?>) auditOf(
@@ -169,17 +188,17 @@ final ruleSaveProvider =
 
 /// SET_ACTION / DEL_ACTION of this session.
 class ActionSaveController extends TableSaveController<int, SafrAction> {
-  Future<LifecycleResult> save(SafrAction action, EditorRole role) => send(
-      action.id,
-      action,
-      role,
-      () => ref.read(safrDownlinkProvider).sendSetAction(action));
+  Future<LifecycleResult> save(SafrAction action, EditorRole role,
+          {String? actor}) =>
+      send(action.id, action, role,
+          () => ref.read(configLinkProvider).setAction(action),
+          actor: actor);
 
-  Future<LifecycleResult> remove(int actionId, EditorRole role) => send(
-      actionId,
-      null,
-      role,
-      () => ref.read(safrDownlinkProvider).sendDelAction(actionId));
+  Future<LifecycleResult> remove(int actionId, EditorRole role,
+          {String? actor}) =>
+      send(actionId, null, role,
+          () => ref.read(configLinkProvider).deleteAction(actionId),
+          actor: actor);
 
   @override
   SafrAction? held(int id) => ref.read(actionTableProvider).user(id);
@@ -189,7 +208,7 @@ class ActionSaveController extends TableSaveController<int, SafrAction> {
       ref.listen<ActionTable>(actionTableProvider, (_, __) => onChange());
 
   @override
-  Future<void> askTable() => ref.read(safrDownlinkProvider).sendGetActions();
+  Future<void> askTable() => ref.read(configLinkProvider).askActions();
 
   @override
   (String, Map<String, Object?>) auditOf(

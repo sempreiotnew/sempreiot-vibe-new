@@ -4,10 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
 import '../../../../shared/widgets/app_notice.dart';
+import '../../application/central_mirror_viewer.dart';
+import '../../application/config_access_provider.dart';
 import '../../application/credentials_admin_provider.dart';
 import '../../application/device_labels_provider.dart';
 import '../../application/sensor_limits_provider.dart';
-import '../../application/serial_link_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/limits/sensor_limits.dart';
 import '../../domain/readings/temp_reading.dart';
@@ -184,7 +185,16 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
 
   Widget _editorFor(_Pick pick, List<SafrLabel> zones, List<TopologyNode> nodes,
       LimitTable table) {
-    final linkUp = ref.watch(serialLinkProvider) == SerialLinkStatus.connected;
+    // The cable — or, on a user's phone, the central and the account's
+    // level; an account that only looks has nothing to type either.
+    final blocked = ref.watch(configEditBlockProvider);
+    final linkUp = blocked == null;
+    final editable = ref.watch(configRoleBlockProvider) == null;
+    final blockedText = ref.watch(mirrorViewOnlyProvider)
+        ? blocked
+        : linkUp
+            ? null
+            : 'Conecte a Central (cabo USB) para salvar.';
     String zoneName(int? id) =>
         zones.where((z) => z.id == id).map((z) => z.name).firstOrNull ??
         'zona $id';
@@ -205,9 +215,9 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
                 '${someOwn ? ' (menos os que têm limites próprios)' : ''}',
         target: target,
         values: _drafts[target] ?? stored ?? const SafrLimitValues.off(),
-        editable: true,
+        editable: editable,
         dirty: _isDirty(target, stored),
-        linkUp: linkUp,
+        blocked: blockedText,
         busy: _busy,
         status: ref.watch(limitStatusProvider(target)),
         chartNode: null,
@@ -248,9 +258,9 @@ class _LimitEditorPageState extends ConsumerState<_LimitEditorPage> {
                   'dar limites só a este dispositivo'),
       target: target,
       values: draft ?? own ?? zoneDefault ?? const SafrLimitValues.off(),
-      editable: true,
+      editable: editable,
       dirty: _isDirty(target, own),
-      linkUp: linkUp,
+      blocked: blockedText,
       busy: _busy,
       status: ref.watch(limitStatusProvider(target)),
       chartNode: node,
@@ -928,7 +938,7 @@ class _Editor extends StatelessWidget {
     required this.values,
     required this.editable,
     required this.dirty,
-    required this.linkUp,
+    required this.blocked,
     required this.busy,
     required this.status,
     required this.chartNode,
@@ -957,7 +967,9 @@ class _Editor extends StatelessWidget {
   /// False: a unit that follows its zone — its values are shown, greyed.
   final bool editable;
   final bool dirty;
-  final bool linkUp;
+
+  /// Why nothing can be saved now; null = it can.
+  final String? blocked;
   final bool busy;
   final LimitSaveStatus? status;
   final TopologyNode? chartNode;
@@ -975,7 +987,7 @@ class _Editor extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sending = status?.phase == LimitSavePhase.sending;
-    final canSave = editable && dirty && linkUp && !busy && !sending;
+    final canSave = editable && dirty && blocked == null && !busy && !sending;
 
     final temp = _tempCard();
     final hum = _humCard();
@@ -1085,11 +1097,11 @@ class _Editor extends StatelessWidget {
             ),
           ],
         ),
-        if (!linkUp) ...[
+        if (blocked case final why?) ...[
           const SizedBox(height: 10),
-          const Text(
-            'Conecte a Central (cabo USB) para salvar.',
-            style: TextStyle(color: AppColors.trouble, fontSize: 13),
+          Text(
+            why,
+            style: const TextStyle(color: AppColors.trouble, fontSize: 13),
           ),
         ],
         const SizedBox(height: 14),

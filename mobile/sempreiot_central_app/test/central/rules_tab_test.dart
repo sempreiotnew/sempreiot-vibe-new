@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +16,7 @@ import 'package:sempreiot_central_app/features/central/application/credentials_a
 import 'package:sempreiot_central_app/features/central/application/device_labels_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/ota_push_report.dart';
 import 'package:sempreiot_central_app/features/central/application/ota_push_state.dart';
+import 'package:sempreiot_central_app/features/central/application/rule_live_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/rules_view_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/safr_downlink_provider.dart';
 import 'package:sempreiot_central_app/features/central/application/safr_traffic_provider.dart';
@@ -23,6 +25,7 @@ import 'package:sempreiot_central_app/features/central/application/serial_link_p
 import 'package:sempreiot_central_app/features/central/application/topology_provider.dart';
 import 'package:sempreiot_central_app/features/central/domain/limits/sensor_limits.dart';
 import 'package:sempreiot_central_app/features/central/domain/rules/cause_rules.dart';
+import 'package:sempreiot_central_app/features/central/domain/rules/rule_runs.dart';
 import 'package:sempreiot_central_app/features/central/domain/safr/safr_v2_payloads.dart';
 import 'package:sempreiot_central_app/features/central/presentation/screens/events_screen.dart';
 import 'package:sempreiot_central_app/features/central/presentation/screens/labels_screen.dart';
@@ -32,6 +35,7 @@ import 'package:sempreiot_central_app/features/central/presentation/widgets/acti
 import 'package:sempreiot_central_app/features/central/presentation/widgets/editor_gate.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_editor.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_flow.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_flow_motion.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_views.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_widgets.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rules_tab.dart';
@@ -179,6 +183,7 @@ void main() {
     List<TopologyNode>? nodes,
     int? ruleId,
     Widget? home,
+    RuleLiveView? live,
   }) async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
@@ -204,6 +209,9 @@ void main() {
             ruleTableProvider.overrideWith((ref) => ref.watch(ruleTable)),
             actionTableProvider.overrideWith((ref) => ref.watch(actionTable)),
           ],
+          // The event history has its own test (rule_runs_test.dart).
+          ruleRunsProvider.overrideWith((ref) => Stream.value(const [])),
+          if (live != null) ruleLiveProvider.overrideWith((ref) => live),
           limitTableProvider.overrideWith((ref) => const LimitTable(rev: 1)),
           serialLinkProvider.overrideWith((ref) => _Link(linkStatus)),
           safrDownlinkProvider.overrideWith((ref) => link = _FakeDownlink(ref)),
@@ -237,8 +245,11 @@ void main() {
   /// `ensureVisible` does to the pager of the tabs, or a row that is
   /// outside the canvas's window until it is panned.
   Future<void> press(WidgetTester tester, Finder f) async {
-    final ink =
-        find.descendant(of: f, matching: find.byType(InkWell), matchRoot: true);
+    final ink = find.descendant(
+        of: f,
+        matching: find.byType(InkWell, skipOffstage: false),
+        matchRoot: true,
+        skipOffstage: false);
     tester.widget<InkWell>(ink.first).onTap!();
     await tester.pump(const Duration(milliseconds: 100));
   }
@@ -271,6 +282,212 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byType(TableSendSheet), findsNothing);
   }
+
+  for (final s in sizes.entries) {
+    testWidgets('the counters are at the top of Zonas — ${s.key}',
+        (tester) async {
+      await pump(tester, s.value, tab: SystemConfigScreen.tabZones);
+      expect(tester.takeException(), isNull);
+      expect(find.text('Regras · 5 ligadas'), findsOneWidget);
+      expect(find.byKey(RuleFlowStats.keyAlarms), findsOneWidget);
+      expect(find.byKey(RulesTab.viewKey(RulesView.fluxo)), findsNothing);
+    });
+
+    testWidgets('Back from a rule opened on the canvas — ${s.key}',
+        (tester) async {
+      await pump(tester, s.value,
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => const SystemConfigScreen(
+                    initialTab: SystemConfigScreen.tabRules),
+              )),
+              child: const Text('abrir'),
+            ),
+          ));
+      Future<void> settle() async {
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump(const Duration(milliseconds: 600));
+      }
+
+      Future<void> back() async {
+        await tester.binding.handlePopRoute();
+        await settle();
+        expect(tester.takeException(), isNull);
+      }
+
+      await tester.tap(find.text('abrir'));
+      await settle();
+
+      // Opened on the canvas of the tab: the system's Back returns to it.
+      await press(tester, find.byKey(RulesTab.viewKey(RulesView.fluxo)));
+      await press(tester, find.byKey(RuleFlowCanvas.ruleKey(2)));
+      expect(find.byType(RuleFlowCanvas), findsNothing);
+      expect(find.byType(RuleEditor), findsOneWidget);
+      await back();
+      expect(find.byType(RuleFlowCanvas), findsOneWidget);
+      expect(find.byType(RuleFlowFullScreen), findsNothing);
+
+      // So does the app bar's arrow.
+      await press(tester, find.byKey(RuleFlowCanvas.ruleKey(2)));
+      await tester.tap(find.byType(BackButtonIcon));
+      await settle();
+      expect(find.byType(RuleFlowCanvas), findsOneWidget);
+
+      // Opened in full screen: back in full screen.
+      await press(tester, find.byKey(RuleFlowCanvas.keyFullScreen));
+      await settle();
+      final screen = find.byType(RuleFlowFullScreen);
+      await press(
+          tester,
+          find.descendant(
+              of: screen, matching: find.byKey(RuleFlowCanvas.ruleKey(3))));
+      await settle();
+      expect(screen, findsNothing);
+      if (s.value.width < RulesTab.twoPaneWidth) {
+        await tap(tester, find.text('Voltar ao fluxo'));
+        await settle();
+      } else {
+        await back();
+      }
+      expect(screen, findsOneWidget);
+      await back();
+      expect(screen, findsNothing);
+      expect(find.byType(RuleFlowCanvas), findsOneWidget);
+
+      // Another view picked after it: Back leaves, as always.
+      await press(tester, find.byKey(RuleFlowCanvas.ruleKey(2)));
+      if (s.value.width >= RulesTab.twoPaneWidth) {
+        await press(tester, find.byKey(RulesTab.viewKey(RulesView.mapa)));
+        await back();
+        expect(find.byType(SystemConfigScreen), findsNothing);
+      }
+    });
+
+    testWidgets('a tap anywhere on a rule opens it — ${s.key}', (tester) async {
+      await pump(tester, s.value);
+      int? picked() => container(tester).read(ruleSelectionProvider);
+      final card = find.byKey(RuleCard.cardKey(2));
+      await reveal(tester, card);
+      // Its status line, far from the sentence.
+      await tester.ensureVisible(find.byKey(RuleCard.testKey(2)));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(tester.getRect(card).bottomLeft + const Offset(8, -6));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(picked(), 2);
+      expect(find.byType(RuleEditor), findsOneWidget);
+    });
+  }
+
+  // A browser sends the trackpad as wheel events, with a little sideways in
+  // every one (2026-12-16: the screen trembled on the web).
+  Future<void> wheel(WidgetTester tester, Offset at, Offset delta,
+      {PointerDeviceKind kind = PointerDeviceKind.trackpad}) async {
+    final pointer = TestPointer(77, kind)..hover(at);
+    await tester.sendEventToBinding(pointer.scroll(delta));
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+
+  ScrollPosition pager(WidgetTester tester) => tester
+      .state<ScrollableState>(find
+          .descendant(
+              of: find.byType(TabBarView), matching: find.byType(Scrollable))
+          .first)
+      .position;
+
+  for (final tab in [0, 1, 2, 3]) {
+    testWidgets('a trackpad never moves the tabs sideways — tab $tab',
+        (tester) async {
+      await pump(tester, const Size(1280, 800), tab: tab);
+      final at = pager(tester).pixels;
+      final middle = tester.getCenter(find.byType(TabBarView));
+      for (final d in const [
+        Offset(6, 0),
+        Offset(-5, 0),
+        Offset(4, 30),
+        // Past the end of the page: nothing left to scroll downwards.
+        Offset(3, 9000),
+        Offset(7, 40),
+        Offset(-9, -9000),
+        Offset(-8, -40),
+      ]) {
+        await wheel(tester, middle, d);
+        expect(pager(tester).pixels, at, reason: '$d');
+      }
+      // A finger still swipes from tab to tab.
+      if (tab == 0) {
+        await tester.drag(find.byType(TabBarView), const Offset(-900, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(pager(tester).pixels, isNot(at));
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final kind in [PointerDeviceKind.trackpad, PointerDeviceKind.mouse]) {
+    testWidgets('${kind.name} over the canvas moves the canvas alone',
+        (tester) async {
+      await pump(tester, const Size(640, 360));
+      await press(tester, find.byKey(RulesTab.viewKey(RulesView.fluxo)));
+      final page = find.byWidgetPredicate((w) =>
+          w is SingleChildScrollView && w.scrollDirection == Axis.vertical);
+      final position = tester
+          .state<ScrollableState>(find
+              .descendant(of: page, matching: find.byType(Scrollable))
+              .first)
+          .position;
+      expect(position.maxScrollExtent, greaterThan(0));
+      final canvas = find.byType(InteractiveViewer);
+      final transform =
+          tester.widget<InteractiveViewer>(canvas).transformationController!;
+      await tester.ensureVisible(canvas);
+      await tester.pump(const Duration(milliseconds: 50));
+      position.jumpTo(position.maxScrollExtent / 2);
+      await tester.pump();
+      final from = position.pixels;
+      final before = transform.value.clone();
+      await wheel(
+          tester,
+          tester.getRect(canvas).intersect(tester.getRect(page)).center,
+          const Offset(2, 25),
+          kind: kind);
+      expect(transform.value, isNot(before));
+      expect(position.pixels, from);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('wide: a click on a rule opens the editor beside the list',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    expect(find.byType(RuleEditor), findsNothing);
+    final list = tester.getSize(find.byKey(RuleCard.cardKey(1))).width;
+    // The first rule too: it is not "already open".
+    await tester.tap(find.byKey(RuleCard.cardKey(1)),
+        kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(tester.widget<RuleEditor>(find.byType(RuleEditor)).row.id, 1);
+    expect(
+        tester.getSize(find.byKey(RuleCard.cardKey(1))).width, lessThan(list));
+    await tap(tester, find.byKey(RuleCard.cardKey(2)));
+    expect(tester.widget<RuleEditor>(find.byType(RuleEditor)).row.id, 2);
+    await tap(tester, find.byKey(RulesTab.keyBack));
+    expect(find.byType(RuleEditor), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a greyed switch or "Testar sem som" opens nothing',
+      (tester) async {
+    await pump(tester, const Size(800, 1280),
+        linkStatus: SerialLinkStatus.disconnected);
+    await tap(tester, find.byKey(RuleCard.switchKey(2)));
+    await tap(tester, find.byKey(RuleCard.testKey(2)));
+    expect(container(tester).read(ruleSelectionProvider), isNull);
+    expect(find.byType(RuleEditor), findsNothing);
+  });
 
   testWidgets(
       'Fluxo de Regras: every rule on the canvas, "+N" opens, the search, '
@@ -602,14 +819,180 @@ void main() {
     });
   }
 
+  // Nothing rings and nothing is in alarm: the demonstration may play.
+  List<TopologyNode> quiet() => [
+        for (final n in mesh)
+          n.mac == mac(7)
+              ? node(7, n.name!,
+                  caps: SafrCaps.sounder, zone: 3, product: 0x0201)
+              : n,
+      ];
+
+  LiveRule ran(int rule, SafrRuleEventWhat what,
+          {Set<String>? causes, Set<String> units = const {}}) =>
+      LiveRule(
+        ruleId: rule,
+        runId: 7,
+        at: DateTime(2026, 12, 15, 14, 32, 5),
+        fresh: true,
+        what: what,
+        code: SafrEventCode.smokeAlarm,
+        causes: causes ?? {mac(1)},
+        units: units,
+        capped: false,
+      );
+
+  RuleFlowMotionPainter motion(WidgetTester tester) => tester
+      .widgetList<CustomPaint>(find.byType(CustomPaint))
+      .map((c) => c.painter)
+      .whereType<RuleFlowMotionPainter>()
+      .last;
+
+  Future<void> play(WidgetTester tester, double seconds) async {
+    for (var i = 0; i < seconds * 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  testWidgets(
+      'Demonstração: runs only what the Central holds and can fire, pauses, '
+      'sends nothing', (tester) async {
+    await pump(tester, const Size(1280, 800), nodes: quiet());
+    await press(tester, find.byKey(RulesTab.viewKey(RulesView.fluxo)));
+    expect(text(tester, RuleFlowStatus.keyTag), 'DEMONSTRAÇÃO');
+    // Rule 2 has no detector in its zone, 3 is off, 6 names what is gone.
+    expect(motion(tester).demo, {1, 4, 5});
+    expect(motion(tester).live, isEmpty);
+    expect(motion(tester).lanes.value.map((l) => l.ruleId),
+        [for (final r in rules) r.id]);
+    final t = motion(tester).clock.value;
+    await play(tester, 1);
+    expect(motion(tester).clock.value, greaterThan(t + 0.5));
+
+    await tester.tap(find.byKey(RuleFlowStatus.keyButton));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(motion(tester).demo, isEmpty);
+    expect(find.text('Continuar'), findsOneWidget);
+    final held = motion(tester).clock.value;
+    await play(tester, 0.5);
+    expect(motion(tester).clock.value, held);
+    expect([...link.rules, ...link.actions, ...link.identified], isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a siren that rings with no rule reported: no demonstration',
+      (tester) async {
+    await pump(tester, const Size(1280, 800));
+    await press(tester, find.byKey(RulesTab.viewKey(RulesView.fluxo)));
+    expect(text(tester, RuleFlowStatus.keyTag), 'AO VIVO');
+    expect(text(tester, RuleFlowStatus.keyText),
+        'Há sirene tocando, mas nenhuma regra foi informada pela Central.');
+    expect(motion(tester).demo, isEmpty);
+  });
+
+  for (final s in sizes.entries) {
+    for (final tree in [false, true]) {
+      testWidgets('Ao vivo ${tree ? 'em árvore ' : ''}— ${s.key}',
+          (tester) async {
+        if (pngDir != null) await realFont(tester);
+        final nodes = [
+          for (final n in quiet())
+            n.mac == mac(1)
+                ? node(1, n.name!,
+                    caps: detector, zone: 1, alarm: SafrEventCode.smokeAlarm)
+                : n.mac == mac(4)
+                    ? node(4, n.name!,
+                        caps: SafrCaps.sounder,
+                        zone: 1,
+                        product: 0x0201,
+                        sounder: 1,
+                        alarm: SafrEventCode.sounderOn)
+                    : n,
+        ];
+        await pump(tester, s.value,
+            nodes: nodes,
+            live: RuleLiveView(fire: true, ringing: true, rules: [
+              ran(1, SafrRuleEventWhat.fired, units: {mac(4), mac(5)}),
+            ]));
+        container(tester).read(ruleFlowTreeProvider.notifier).state = tree;
+        await press(tester, find.byKey(RulesTab.viewKey(RulesView.fluxo)));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(tester.takeException(), isNull);
+        expect(text(tester, RuleFlowStatus.keyTag), 'AO VIVO');
+        expect(
+            text(tester, RuleFlowStatus.keyText),
+            'Regra 1 disparou às 14:32:05 · Detector — recepção · '
+            'enviada a 2 sirenes, 1 tocando');
+        // Only the rule that ran moves; each siren says its own state.
+        expect(motion(tester).demo, isEmpty);
+        expect(motion(tester).live.keys, [1]);
+        Finder by(Key k, String t) =>
+            find.descendant(of: find.byKey(k), matching: find.text(t));
+        expect(
+            by(RuleFlowCanvas.causeKey(1, mac(1)), 'Alarme'), findsOneWidget);
+        expect(
+            by(RuleFlowCanvas.outputKey(1, mac(4)), 'Tocando'), findsOneWidget);
+        expect(
+            by(RuleFlowCanvas.outputKey(1, mac(5)), 'Enviado'), findsOneWidget);
+        expect(by(RuleFlowCanvas.ruleKey(1), 'Disparou'), findsOneWidget);
+        // The lines begin and end at the boxes they join.
+        final lane = motion(tester).lanes.value.first;
+        expect(lane.vertical, tree);
+        final out = lane.outputs.single;
+        expect(
+            lane
+                .causeLeg(
+                    lane.causes.single, lane.causes.single.devices[mac(1)]!)
+                .last,
+            tree ? lane.rule.topCenter : lane.rule.centerLeft);
+        expect(out.devices.keys, [mac(4), mac(5)]);
+
+        final name =
+            'vivo_${tree ? 'arvore_' : ''}${s.key.replaceAll(' ', '_')}';
+        await play(tester, 1.0);
+        if (pngDir != null) await shoot(tester, '${name}_1');
+        await play(tester, 2.6);
+        if (pngDir != null) await shoot(tester, '${name}_2');
+        await play(tester, 2);
+        if (pngDir != null) await shoot(tester, '${name}_3');
+
+        // Full screen says the same.
+        await press(tester, find.byKey(RuleFlowCanvas.keyFullScreen));
+        await tester.pump(const Duration(milliseconds: 500));
+        await play(tester, 6);
+        expect(
+            find.descendant(
+                of: find.byType(RuleFlowFullScreen),
+                matching: find.text('AO VIVO')),
+            findsOneWidget);
+        if (pngDir != null) await shoot(tester, '${name}_cheia');
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets('Ao vivo: a rule that did not fire sends nothing on the canvas',
+      (tester) async {
+    await pump(tester, const Size(1280, 800),
+        nodes: quiet(),
+        live: RuleLiveView(rules: [ran(1, SafrRuleEventWhat.conditionFalse)]));
+    await press(tester, find.byKey(RulesTab.viewKey(RulesView.fluxo)));
+    expect(
+        text(tester, RuleFlowStatus.keyText), contains('Regra 1 não disparou'));
+    expect(find.text('Condição falsa'), findsOneWidget);
+    expect(motion(tester).live[1]!.fired, isFalse);
+    expect(find.text('Enviado'), findsNothing);
+    expect(find.text('Sem envio'), findsNothing);
+  });
+
   for (final s in sizes.entries) {
     testWidgets('PNG: Fluxo de Regras — ${s.key}', skip: pngDir == null,
         (tester) async {
       await realFont(tester);
-      await pump(tester, s.value);
+      await pump(tester, s.value, nodes: quiet());
       await tester.tap(find.byKey(RulesTab.viewKey(RulesView.fluxo)));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump(const Duration(milliseconds: 100)); // the fit
+      await play(tester, 3.4); // the fit, and packets on their way
       final size = s.key.replaceAll(' ', '_');
       await shoot(tester, 'fluxo_$size');
       await press(tester, find.byKey(RuleFlowCanvas.keyFullScreen));
@@ -689,14 +1072,16 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.textContaining('Vínculos'), findsNothing);
 
-      // Fluxo de Regras: every rule on the canvas, the counters over it.
+      // Fluxo de Regras: every rule on the canvas.
       await press(tester, find.byKey(RulesTab.viewKey(RulesView.fluxo)));
       expect(tester.takeException(), isNull);
       for (final r in rules) {
         expect(find.byKey(RuleFlowCanvas.ruleKey(r.id)), findsOneWidget);
       }
-      expect(find.text('Regras · 5 ligadas'), findsOneWidget);
-      expect(find.byKey(RuleFlowStats.keyAlarms), findsOneWidget);
+      // The canvas alone: no counters, templates, notes or footer.
+      expect(find.byType(RuleFlowStats), findsNothing);
+      expect(find.byKey(RulesTab.keyTemplateGeneral), findsNothing);
+      expect(find.textContaining('a Central guarda até'), findsNothing);
       expect(find.byType(RuleEditor), findsNothing);
 
       // Ações.
@@ -927,6 +1312,7 @@ void main() {
   testWidgets('Salvar sends SET_RULE; the status follows what came back',
       (tester) async {
     await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RuleCard.cardKey(1)));
     // Rule 1 is in the editor. Nothing typed: nothing to save.
     final save = find.byKey(RuleEditor.keySave);
     expect(tester.widget<ButtonStyleButton>(save).onPressed, isNull);
@@ -975,6 +1361,7 @@ void main() {
       'a fire rule whose sirens stop by themselves: the red alert, the tick '
       'and Salvar twice', (tester) async {
     await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RuleCard.cardKey(1)));
     final save = find.byKey(RuleEditor.keySave);
     VoidCallback? onSave() => tester.widget<ButtonStyleButton>(save).onPressed;
     String label() => tester
@@ -1023,6 +1410,7 @@ void main() {
   testWidgets('that alert: a change of the rule asks for both again',
       (tester) async {
     await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RuleCard.cardKey(1)));
     final save = find.byKey(RuleEditor.keySave);
     VoidCallback? onSave() => tester.widget<ButtonStyleButton>(save).onPressed;
     await tap(tester, find.byKey(RuleEditor.keyDurationTimed));
@@ -1039,6 +1427,7 @@ void main() {
   testWidgets('a refusal is said, and nothing is shown as confirmed',
       (tester) async {
     await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RuleCard.cardKey(1)));
     await tap(tester,
         find.byKey(RuleEditor.effectKey(const SafrSelector.everywhere())));
     link.answer = const LifecycleResult(false, SafrAckDetail.tableFull);
@@ -1227,6 +1616,7 @@ void main() {
 
   testWidgets('Apagar regra asks twice, then sends DEL_RULE', (tester) async {
     await pump(tester, const Size(1280, 800));
+    await tap(tester, find.byKey(RuleCard.cardKey(1)));
     await tap(tester, find.byKey(RuleEditor.keyDelete));
     expect(link.deletedRules, isEmpty);
     expect(find.textContaining('Toque de novo para apagar'), findsOneWidget);

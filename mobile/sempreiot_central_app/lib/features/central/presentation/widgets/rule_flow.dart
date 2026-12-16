@@ -6,20 +6,27 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_ext.dart';
+import '../../../../shared/widgets/wheel_stop.dart';
 import '../../application/rules_view_provider.dart';
 import '../../application/topology_provider.dart';
 import '../../domain/rules/cause_rules.dart';
+import '../../domain/rules/rule_runs.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import 'device_avatar.dart';
+import 'device_command_widgets.dart' show alarmRingColor;
+import 'rule_flow_motion.dart';
 
 // "Fluxo de Regras": every rule drawn from left to right on one canvas, one
 // under the other — the devices that trigger it (a box per zone), the rule,
 // one action box per output the rule names, and the devices each one
 // reaches. A tap on a rule's box opens it. Dumb widgets over the rows the
 // providers built: the devices on each side are the ones the tablet resolved
-// from the rule (`ruleCauseHits`, `ruleOutputs`), never a guess. Nothing
-// moves by itself: the lines say who is linked to whom, not that anything
-// was sent.
+// from the rule (`ruleCauseHits`, `ruleOutputs`), never a guess.
+//
+// Over them moves either the demonstration (how each rule the Central holds
+// works; nothing is sent) or, when something real goes on, the rules the
+// Central said it ran and what each device says of itself — never both
+// (`rule_flow_motion.dart`).
 //
 // The canvas has a second picture of the same rules, from its "árvore"
 // button: each rule from top to bottom — who triggers it on top, the rule,
@@ -93,6 +100,10 @@ class RuleFlowCanvas extends StatefulWidget {
     required this.onFullScreen,
     required this.tree,
     required this.onTree,
+    required this.paused,
+    required this.onPaused,
+    this.live = const RuleLiveView(),
+    this.linkDown = false,
     this.onTouch,
     this.fullScreen = false,
     this.maxHeight = 560,
@@ -114,6 +125,16 @@ class RuleFlowCanvas extends StatefulWidget {
   /// to right). Kept by who shows the canvas, so full screen opens alike.
   final bool tree;
   final ValueChanged<bool> onTree;
+
+  /// The demonstration stands still. What is real never does.
+  final bool paused;
+  final ValueChanged<bool> onPaused;
+
+  /// What is really running now.
+  final RuleLiveView live;
+
+  /// The Central is not connected: nothing real can arrive.
+  final bool linkDown;
 
   /// A finger went down on the canvas (true) / the last one left (false):
   /// who scrolls around the canvas holds still meanwhile, so a drag pans
@@ -156,7 +177,8 @@ class RuleFlowCanvas extends StatefulWidget {
   State<RuleFlowCanvas> createState() => _RuleFlowCanvasState();
 }
 
-class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
+class _RuleFlowCanvasState extends State<RuleFlowCanvas>
+    with SingleTickerProviderStateMixin {
   final _transform = TransformationController();
   final _search = TextEditingController();
 
@@ -173,6 +195,286 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
   /// Fingers on the canvas now.
   int _fingers = 0;
 
+  // ── What moves ──
+
+  late final _ticker = createTicker(_tick);
+
+  /// Seconds of movement so far; about thirty steps a second, which is
+  /// enough to the eye and half the work for the tablet.
+  final _clock = ValueNotifier<double>(0);
+  Duration _tickedAt = Duration.zero;
+
+  /// Where each rule's boxes are, read after every layout.
+  final _lanes = ValueNotifier<List<FlowLane>>(const []);
+  final _flowKey = GlobalKey();
+  final _keys = <String, GlobalKey>{};
+  GlobalKey _at(String id) => _keys[id] ??= GlobalKey();
+
+  /// When the steps of each report began to play, by its id.
+  final _playedFrom = <int, double>{};
+
+  /// The report the canvas last moved to.
+  int? _focused;
+  bool _still = false;
+
+  void _tick(Duration elapsed) {
+    final d = elapsed - _tickedAt;
+    if (d < const Duration(milliseconds: 30)) return;
+    _tickedAt = elapsed;
+    // A long gap (the app was away) is not caught up with.
+    _clock.value += math.min(0.1, d.inMicroseconds / 1e6);
+  }
+
+  /// The rules the demonstration runs: held by the Central as shown,
+  /// switched on, with who triggers, an action and who sounds.
+  Set<int> get _demo =>
+      !widget.live.idle || widget.paused || _still ? const {} : _demonstrable;
+
+  Set<int> get _demonstrable => {
+        for (final r in widget.rows)
+          if (r.rule.enabled &&
+              !r.dirty &&
+              r.action != null &&
+              r.outputs.isNotEmpty &&
+              widget.units.any((u) => ruleCauseHits(r.rule, u)))
+            r.id,
+      };
+
+  /// New reports start to play, and the clock runs only while something
+  /// moves.
+  void _sync() {
+    for (final l in widget.live.rules) {
+      _playedFrom.putIfAbsent(
+          l.runId,
+          () => l.fresh && !_still
+              ? _clock.value
+              : _clock.value - RuleFlowMotionPainter.played);
+    }
+    final run = !_still && (!widget.live.idle || _demo.isNotEmpty);
+    if (run && !_ticker.isActive) {
+      _tickedAt = Duration.zero;
+      _ticker.start();
+    } else if (!run && _ticker.isActive) {
+      _ticker.stop();
+    }
+  }
+
+  void _replay() => setState(() {
+        for (final l in widget.live.rules) {
+          _playedFrom[l.runId] = _clock.value;
+        }
+      });
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _still = MediaQuery.disableAnimationsOf(context);
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(RuleFlowCanvas old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  Rect? _rectOf(String id) {
+    final flow = _flowKey.currentContext?.findRenderObject();
+    final box = _keys[id]?.currentContext?.findRenderObject();
+    if (flow is! RenderBox || box is! RenderBox || !box.hasSize) return null;
+    return MatrixUtils.transformRect(
+        box.getTransformTo(flow), Offset.zero & box.size);
+  }
+
+  void _measure() {
+    FlowBox? box(int rule, _Group g, {bool action = false}) {
+      final rect = _rectOf('$rule:${g.id}');
+      if (rect == null) return null;
+      return FlowBox(
+        box: rect,
+        action: action ? _rectOf('$rule:${g.id}:action') : null,
+        devices: {
+          for (final n in g.shown)
+            if (_rectOf('$rule:${g.id}:${n.mac}') case final r?) n.mac: r,
+        },
+      );
+    }
+
+    final lanes = <FlowLane>[];
+    for (final row in widget.rows) {
+      final bounds = _rectOf('${row.id}');
+      final rule = _rectOf('${row.id}:rule');
+      if (bounds == null || rule == null) continue;
+      final (causes, outputs) = _sides(row);
+      lanes.add(FlowLane(
+        ruleId: row.id,
+        bounds: bounds,
+        rule: rule,
+        vertical: widget.tree,
+        gap: _fanW,
+        causes: [
+          for (final g in causes)
+            if (box(row.id, g) case final b?) b,
+        ],
+        outputs: [
+          for (final g in outputs)
+            if (box(row.id, g, action: true) case final b?)
+              if (b.action != null) b,
+        ],
+      ));
+    }
+    if (!listEquals(_lanes.value, lanes)) _lanes.value = lanes;
+  }
+
+  /// After a layout: the boxes are measured, and the canvas goes to the
+  /// rule that just started to run; with none any more, back to all. A
+  /// finger on it is never fought.
+  void _settle({required bool refit}) {
+    if (!mounted) return;
+    _measure();
+    final run =
+        widget.live.rules.where((l) => _laneOf(l.ruleId) != null).firstOrNull;
+    final moved = run?.runId != _focused;
+    if ((!refit && !moved) || (_fingers > 0 && !refit)) return;
+    _focused = run?.runId;
+    if (run == null) {
+      _fit();
+    } else {
+      _focus(_laneOf(run.ruleId)!);
+    }
+  }
+
+  FlowLane? _laneOf(int ruleId) =>
+      _lanes.value.where((l) => l.ruleId == ruleId).firstOrNull;
+
+  void _focus(FlowLane lane) {
+    if (_viewport.isEmpty) return;
+    // With its title over it.
+    final r = Rect.fromLTRB(lane.bounds.left, lane.bounds.top - _laneHeadH,
+            lane.bounds.right, lane.bounds.bottom)
+        .inflate(_margin / 2);
+    final s = [
+      1.0,
+      _viewport.width / r.width,
+      _viewport.height / r.height,
+    ].reduce(math.min).clamp(RuleFlowCanvas.minScale, 1.0).toDouble();
+    // In the page the canvas may go on below the screen: the rule is at its
+    // top. So is one taller than the canvas.
+    final y = !widget.fullScreen || r.height * s > _viewport.height
+        ? -r.top * s
+        : _viewport.height / 2 - r.center.dy * s;
+    _transform.value = Matrix4.translationValues(
+      _viewport.width / 2 - r.center.dx * s,
+      y,
+      0,
+    ).multiplied(Matrix4.diagonal3Values(s, s, s));
+  }
+
+  static Color _liveColor(LiveRule l) => switch (l.what) {
+        SafrRuleEventWhat.ended => AppColors.info,
+        SafrRuleEventWhat.fired when !l.code.isLimit => alarmRingColor,
+        SafrRuleEventWhat.fired => AppColors.trouble,
+        _ => AppColors.warning,
+      };
+
+  Map<int, FlowLive> get _livePaint => {
+        for (final l in widget.live.rules)
+          l.ruleId: FlowLive(
+            color: _liveColor(l),
+            startedAt: _playedFrom[l.runId] ?? double.negativeInfinity,
+            fired: l.fired,
+            ended: l.what == SafrRuleEventWhat.ended,
+            causes: l.causes,
+            units: l.units,
+            alarmed: {
+              for (final n in widget.nodes)
+                if (n.ringing || n.alarmLatched) n.mac,
+            },
+          ),
+      };
+
+  /// What is said beside a device that triggered the rule.
+  _Tag? _causeTag(LiveRule? l, TopologyNode n) {
+    if (l == null ||
+        l.what == SafrRuleEventWhat.ended ||
+        !l.causes.contains(n.mac)) {
+      return null;
+    }
+    return l.code.isLimit
+        ? _Tag('Aviso', AppColors.trouble, ruleEventCauseWords(l.code))
+        : _Tag('Alarme', AppColors.error, ruleEventCauseWords(l.code));
+  }
+
+  /// What is said beside a siren of a rule that fired: its own word first,
+  /// then what the Central said it did. Never that it sounds because the
+  /// rule says it should.
+  _Tag? _outputTag(LiveRule? l, TopologyNode n) {
+    if (l == null || !l.fired) return null;
+    if (n.ringing) {
+      return const _Tag('Tocando', AppColors.error,
+          'O dispositivo informou que está tocando');
+    }
+    if (l.units.contains(n.mac)) {
+      return n.alarmLatched && n.alarmCode == SafrEventCode.sounderOn
+          ? const _Tag('Acionada', AppColors.error,
+              'Em alarme até o rearme; não está tocando agora')
+          : const _Tag('Enviado', AppColors.warning,
+              'A Central enviou; o dispositivo não informou que está tocando');
+    }
+    return l.capped
+        ? _Tag('Não informado', context.textSecondary,
+            'A Central informa até 16 sirenes por regra')
+        : _Tag('Sem envio', context.textSecondary,
+            'A Central não enviou por esta regra: já acionada antes');
+  }
+
+  String _liveBadge(LiveRule l) => switch (l.what) {
+        SafrRuleEventWhat.fired => 'Disparou',
+        SafrRuleEventWhat.ended => 'Terminou',
+        SafrRuleEventWhat.conditionFalse => 'Condição falsa',
+        SafrRuleEventWhat.noOutput => 'Sem sirene',
+      };
+
+  Widget _status() {
+    final live = widget.live;
+    if (live.idle) {
+      final some = _demonstrable.isNotEmpty;
+      return RuleFlowStatus(
+        live: false,
+        color: ruleDemoColor(context),
+        text: !some
+            ? 'Nenhuma regra ligada na Central tem quem dispara e quem toca.'
+            : widget.linkDown
+                ? 'Mostra como cada regra funciona. Com a Central '
+                    'desconectada, o que é real não aparece aqui.'
+                : 'Mostra como cada regra funciona. Nada está sendo enviado.',
+        button: widget.paused ? 'Continuar' : 'Pausar',
+        buttonIcon:
+            widget.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+        onButton:
+            some && !_still ? () => widget.onPaused(!widget.paused) : null,
+      );
+    }
+    final first = live.rules.firstOrNull;
+    return RuleFlowStatus(
+      live: true,
+      color: first == null ? AppColors.error : _liveColor(first),
+      text: ruleLiveWords(
+        live,
+        numberOf: (id) =>
+            widget.rows.where((r) => r.id == id).firstOrNull?.number,
+        nameOf: (mac) {
+          final n = _nodeOf(mac);
+          return n == null ? mac : deviceDisplayName(n);
+        },
+        ringing: (mac) => _nodeOf(mac)?.ringing ?? false,
+      ),
+      button: 'Rever',
+      buttonIcon: Icons.replay_rounded,
+      onButton: first == null || _still ? null : _replay,
+    );
+  }
+
   void _finger(int delta) {
     final was = _fingers > 0;
     _fingers = math.max(0, _fingers + delta);
@@ -183,6 +485,9 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
   void dispose() {
     // Taken away under a finger (a rule was opened): nothing is held.
     if (_fingers > 0) widget.onTouch?.call(false);
+    _ticker.dispose();
+    _clock.dispose();
+    _lanes.dispose();
     _transform.dispose();
     _search.dispose();
     super.dispose();
@@ -196,17 +501,25 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
   TopologyNode? _nodeOf(String mac) =>
       widget.nodes.where((n) => n.mac == mac).firstOrNull;
 
-  _Group _group(int rule, String id, String title, Iterable<RuleUnit> units) =>
-      _Group(
-        id: id,
-        title: title,
-        all: [
-          for (final u in units)
-            if (_nodeOf(u.mac) case final n?) n,
-        ],
-        // A search lists everybody, so a match is never behind "+N".
-        open: _open.contains('$rule:$id') || _query.isNotEmpty,
-      );
+  _Group _group(int rule, String id, String title, Iterable<RuleUnit> units) {
+    final all = [
+      for (final u in units)
+        if (_nodeOf(u.mac) case final n?) n,
+    ];
+    final live = widget.live.of(rule);
+    return _Group(
+      id: id,
+      title: title,
+      all: all,
+      // A search lists everybody, so a match is never behind "+N"; nor is a
+      // device of a rule that is running.
+      open: _open.contains('$rule:$id') ||
+          _query.isNotEmpty ||
+          (live != null &&
+              all.skip(RuleFlowCanvas.groupCap).any((n) =>
+                  live.causes.contains(n.mac) || live.units.contains(n.mac))),
+    );
+  }
 
   /// Who triggers [row]: a box per zone.
   List<_Group> _causes(RuleRow row) {
@@ -272,6 +585,37 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
         if (!_open.remove(id)) _open.add(id);
       });
 
+  /// A rule that is off is faded; while one runs, the others step back.
+  double _opacityOf(RuleRow row) => widget.live.of(row.id) != null
+      ? 1
+      : widget.rows.any((r) => widget.live.of(r.id) != null)
+          ? 0.35
+          : row.rule.enabled
+              ? 1
+              : 0.6;
+
+  /// The rule's box in what it shows now: its state on the Central, or —
+  /// running — what the Central said it did.
+  Widget _ruleNode(RuleRow row, {bool fill = false}) {
+    final live = widget.live.of(row.id);
+    return KeyedSubtree(
+      key: _at('${row.id}:rule'),
+      child: _RuleNode(
+        key: RuleFlowCanvas.ruleKey(row.id),
+        row: row,
+        badge: live == null ? null : (_liveBadge(live), _liveColor(live)),
+        onTap: () => widget.onPick(row.id),
+        fill: fill,
+      ),
+    );
+  }
+
+  Widget _actionNode(RuleRow row, _Group g, {bool fill = false}) =>
+      KeyedSubtree(
+        key: _at('${row.id}:${g.id}:action'),
+        child: _ActionNode(row: row, group: g, fill: fill),
+      );
+
   /// The rule's box at a fixed height, so the tree's lines meet its edges.
   static double _treeRuleH(RuleRow row) => 172.0 + 40.0 * row.conditions.length;
 
@@ -281,6 +625,9 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
         color: row.rule.isFire ? AppColors.error : AppColors.trouble,
         emptyText: 'nenhum dispositivo',
         matches: _matches,
+        boxKey: _at('${row.id}:${g.id}'),
+        avatarKey: (mac) => _at('${row.id}:${g.id}:$mac'),
+        tagOf: (n) => _causeTag(widget.live.of(row.id), n),
         keyOf: (mac) => RuleFlowCanvas.causeKey(row.id, mac),
         foldKey: RuleFlowCanvas.foldKey(row.id, g.id),
         onFold: () => _toggle(row.id, g.id),
@@ -293,6 +640,9 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
         emptyText:
             row.rule.effects.isEmpty ? 'escolha uma saída' : 'nenhuma sirene',
         matches: _matches,
+        boxKey: _at('${row.id}:${g.id}'),
+        avatarKey: (mac) => _at('${row.id}:${g.id}:$mac'),
+        tagOf: (n) => _outputTag(widget.live.of(row.id), n),
         keyOf: (mac) => RuleFlowCanvas.outputKey(row.id, mac),
         foldKey: RuleFlowCanvas.foldKey(row.id, g.id),
         onFold: () => _toggle(row.id, g.id),
@@ -348,7 +698,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
       width: width,
       height: height,
       child: Opacity(
-        opacity: row.rule.enabled ? 1 : 0.6,
+        opacity: _opacityOf(row),
         child: Column(
           children: [
             SizedBox(
@@ -368,12 +718,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
             SizedBox(
               width: _ruleW,
               height: ruleH,
-              child: _RuleNode(
-                key: RuleFlowCanvas.ruleKey(row.id),
-                row: row,
-                onTap: () => widget.onPick(row.id),
-                fill: true,
-              ),
+              child: _ruleNode(row, fill: true),
             ),
             fan(const [0], 0, _rowCentres(bottom.length, _outW), bottomW),
             Row(
@@ -390,8 +735,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                         SizedBox(
                           width: _actionW,
                           height: _treeActionH,
-                          child: _ActionNode(
-                              row: row, group: bottom[i], fill: true),
+                          child: _actionNode(row, bottom[i], fill: true),
                         ),
                         SizedBox(
                           width: _outW,
@@ -454,7 +798,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
     final lane = SizedBox(
       height: height,
       child: Opacity(
-        opacity: row.rule.enabled ? 1 : 0.6,
+        opacity: _opacityOf(row),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -480,11 +824,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                   fit: BoxFit.scaleDown,
                   child: SizedBox(
                     width: _ruleW,
-                    child: _RuleNode(
-                      key: RuleFlowCanvas.ruleKey(row.id),
-                      row: row,
-                      onTap: () => widget.onPick(row.id),
-                    ),
+                    child: _ruleNode(row),
                   ),
                 ),
               ),
@@ -510,8 +850,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                                   fit: BoxFit.scaleDown,
                                   child: SizedBox(
                                     width: _actionW,
-                                    child:
-                                        _ActionNode(row: row, group: right[i]),
+                                    child: _actionNode(row, right[i]),
                                   ),
                                 ),
                               ),
@@ -551,6 +890,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
     _content = Size(flowW + _margin * 2, flowH + _margin * 2);
 
     final Widget flow = SizedBox(
+      key: _flowKey,
       width: _content.width,
       height: _content.height,
       child: Padding(
@@ -563,7 +903,10 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                 key: RuleFlowCanvas.titleKey(widget.rows[i].id),
                 title: widget.rows[i].oneLine,
               ),
-              lanes[i].$1,
+              KeyedSubtree(
+                key: _at('${widget.rows[i].id}'),
+                child: lanes[i].$1,
+              ),
             ],
           ],
         ),
@@ -739,19 +1082,19 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                 .toDouble();
         _viewport = Size(c.maxWidth, height);
         final fitFor = (_viewport, _content);
+        var refit = false;
         if (fitFor != _fitFor) {
           _fitFor = fitFor;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _fit();
-          });
+          refit = true;
         }
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => _settle(refit: refit));
         return SizedBox(
           height: height,
           child: widget.rows.isEmpty
               ? Center(
                   child: Text(
-                    'Nenhuma regra ainda. Comece de um modelo ou toque em '
-                    '"Nova regra".',
+                    'Nenhuma regra ainda. Crie a primeira em Frases.',
                     textAlign: TextAlign.center,
                     style:
                         TextStyle(color: context.textSecondary, fontSize: 14),
@@ -764,14 +1107,37 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
                   child: CustomPaint(
                     painter: _GridPainter(
                         context.textSecondary.withValues(alpha: 0.22)),
-                    child: InteractiveViewer(
+                    // On the canvas the wheel moves the canvas alone.
+                    child: WheelStop(
+                        child: InteractiveViewer(
                       transformationController: _transform,
                       constrained: false,
                       boundaryMargin: const EdgeInsets.all(double.infinity),
                       minScale: RuleFlowCanvas.minScale,
                       maxScale: RuleFlowCanvas.maxScale,
-                      child: flow,
-                    ),
+                      child: Stack(
+                        children: [
+                          RepaintBoundary(child: flow),
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: RepaintBoundary(
+                                child: CustomPaint(
+                                  painter: RuleFlowMotionPainter(
+                                    clock: _clock,
+                                    lanes: _lanes,
+                                    transform: _transform,
+                                    viewport: _viewport,
+                                    demo: _demo,
+                                    demoColor: ruleDemoColor(context),
+                                    live: _livePaint,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )),
                   ),
                 ),
         );
@@ -796,6 +1162,7 @@ class _RuleFlowCanvasState extends State<RuleFlowCanvas> {
             child: toolbar,
           ),
           Divider(height: 1, color: context.borderColor.withValues(alpha: 0.6)),
+          if (widget.rows.isNotEmpty || !widget.live.idle) _status(),
           if (widget.fullScreen) Expanded(child: canvas) else canvas,
         ],
       ),
@@ -932,10 +1299,14 @@ class _RuleNode extends StatelessWidget {
     super.key,
     required this.row,
     required this.onTap,
+    this.badge,
     this.fill = false,
   });
 
   final RuleRow row;
+
+  /// Said instead of the rule's own state, while it runs.
+  final (String, Color)? badge;
   final VoidCallback onTap;
 
   /// The box has a height given from outside (the tree): its words are
@@ -944,7 +1315,7 @@ class _RuleNode extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (badge, badgeColor) = _ruleBadge(context, row);
+    final (word, wordColor) = badge ?? _ruleBadge(context, row);
     final shape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(12),
       side: const BorderSide(color: AppColors.secondary, width: 1.6),
@@ -984,7 +1355,13 @@ class _RuleNode extends StatelessWidget {
                           ),
                         ),
                       ),
-                      _Badge(badge, badgeColor),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 108),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: _Badge(word, wordColor),
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 6),
@@ -1151,6 +1528,9 @@ class _GroupBox extends StatelessWidget {
     required this.color,
     required this.emptyText,
     required this.matches,
+    required this.boxKey,
+    required this.avatarKey,
+    required this.tagOf,
     required this.keyOf,
     required this.foldKey,
     required this.onFold,
@@ -1161,14 +1541,42 @@ class _GroupBox extends StatelessWidget {
   final Color color;
   final String emptyText;
   final bool Function(TopologyNode) matches;
+
+  /// What the canvas measures, to know where the movement goes.
+  final Key boxKey;
+  final Key Function(String mac) avatarKey;
+
+  /// What is said of a device of a running rule, in place of its dot.
+  final _Tag? Function(TopologyNode) tagOf;
   final Key Function(String mac) keyOf;
   final Key foldKey;
   final VoidCallback onFold;
+
+  Widget _state(BuildContext context, TopologyNode n) {
+    final tag = tagOf(n);
+    return Tooltip(
+      message:
+          tag?.meaning ?? (n.online ? 'Com comunicação' : 'Sem comunicação'),
+      child: tag != null
+          ? _Badge(tag.text, tag.color)
+          : Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: n.online
+                    ? AppColors.success
+                    : context.textSecondary.withValues(alpha: 0.5),
+              ),
+            ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final g = group;
     return Container(
+      key: boxKey,
       height: g.height,
       padding: const EdgeInsets.all(_pad),
       decoration: BoxDecoration(
@@ -1215,7 +1623,10 @@ class _GroupBox extends StatelessWidget {
                 height: _tileH,
                 child: Row(
                   children: [
-                    DeviceModelAvatar(node: g.shown[i], size: 34),
+                    DeviceModelAvatar(
+                        key: avatarKey(g.shown[i].mac),
+                        node: g.shown[i],
+                        size: 34),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -1226,21 +1637,7 @@ class _GroupBox extends StatelessWidget {
                             TextStyle(color: context.textPrimary, fontSize: 13),
                       ),
                     ),
-                    Tooltip(
-                      message: g.shown[i].online
-                          ? 'Com comunicação'
-                          : 'Sem comunicação',
-                      child: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: g.shown[i].online
-                              ? AppColors.success
-                              : context.textSecondary.withValues(alpha: 0.5),
-                        ),
-                      ),
-                    ),
+                    _state(context, g.shown[i]),
                   ],
                 ),
               ),
@@ -1286,6 +1683,15 @@ class _GroupBox extends StatelessWidget {
       ),
     );
   }
+}
+
+/// One word about a device of a running rule, and what it means.
+class _Tag {
+  const _Tag(this.text, this.color, this.meaning);
+
+  final String text;
+  final Color color;
+  final String meaning;
 }
 
 /// The lines between two columns: every box on the left joins one upright
@@ -1378,10 +1784,11 @@ class _GridPainter extends CustomPainter {
   bool shouldRepaint(_GridPainter old) => old.color != color;
 }
 
-// ── The counters over the canvas ────────────────────────────────────────
+// ── The counters at the top of Zonas ────────────────────────────────────
 
 /// Four numbers, each read from what the tablet holds: devices, zones,
-/// rules and the alarms held on the panel now.
+/// rules and the alarms held on the panel now. At the top of the Zonas tab
+/// of "Automação" since 2026-12-16 (they were over the canvas).
 class RuleFlowStats extends StatelessWidget {
   const RuleFlowStats({
     super.key,
@@ -1394,7 +1801,9 @@ class RuleFlowStats extends StatelessWidget {
 
   final int devices;
   final int zones;
-  final int rules;
+
+  /// Null = the Central's table has not arrived: "—", never 0.
+  final int? rules;
   final int rulesOn;
   final int alarms;
 
@@ -1403,11 +1812,12 @@ class RuleFlowStats extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget tile(IconData icon, Color color, String value, String label,
-            {Key? key, bool alert = false}) =>
+            {Key? key, bool alert = false, bool compact = false}) =>
         Container(
           key: key,
           constraints: const BoxConstraints(minHeight: 64),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          padding: EdgeInsets.symmetric(
+              horizontal: compact ? 10 : 14, vertical: compact ? 6 : 10),
           decoration: BoxDecoration(
             color: alert
                 ? AppColors.error.withValues(alpha: 0.12)
@@ -1418,8 +1828,8 @@ class RuleFlowStats extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(icon, size: 26, color: color),
-              const SizedBox(width: 12),
+              Icon(icon, size: compact ? 20 : 26, color: color),
+              SizedBox(width: compact ? 8 : 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1435,7 +1845,7 @@ class RuleFlowStats extends StatelessWidget {
                     ),
                     Text(
                       label,
-                      maxLines: 1,
+                      maxLines: compact ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                           color: context.textSecondary, fontSize: 12.5),
@@ -1447,37 +1857,47 @@ class RuleFlowStats extends StatelessWidget {
           ),
         );
 
-    final tiles = [
-      tile(Icons.sensors_rounded, AppColors.secondary, '$devices',
-          devices == 1 ? 'Dispositivo' : 'Dispositivos'),
-      tile(Icons.grid_view_rounded, AppColors.success, '$zones',
-          zones == 1 ? 'Zona' : 'Zonas'),
-      tile(
-          Icons.account_tree_outlined,
-          AppColors.info,
-          '$rules',
-          rulesOn == rules
-              ? 'Regras · todas ligadas'
-              : 'Regras · $rulesOn ligadas'),
-      tile(
-        Icons.local_fire_department_rounded,
-        alarms > 0 ? AppColors.error : context.textSecondary,
-        '$alarms',
-        alarms == 1 ? 'Alarme ativo' : 'Alarmes ativos',
-        key: keyAlarms,
-        alert: alarms > 0,
-      ),
-    ];
+    List<Widget> tiles(bool compact) => [
+          tile(Icons.sensors_rounded, AppColors.secondary, '$devices',
+              devices == 1 ? 'Dispositivo' : 'Dispositivos',
+              compact: compact),
+          tile(Icons.grid_view_rounded, AppColors.success, '$zones',
+              zones == 1 ? 'Zona' : 'Zonas',
+              compact: compact),
+          tile(
+              Icons.account_tree_outlined,
+              AppColors.info,
+              rules == null ? '—' : '$rules',
+              rules == null || rules == 0
+                  ? 'Regras'
+                  : rulesOn == rules
+                      ? 'Regras · todas ligadas'
+                      : 'Regras · $rulesOn ligadas',
+              compact: compact),
+          tile(
+            Icons.local_fire_department_rounded,
+            alarms > 0 ? AppColors.error : context.textSecondary,
+            '$alarms',
+            alarms == 1 ? 'Alarme ativo' : 'Alarmes ativos',
+            key: keyAlarms,
+            alert: alarms > 0,
+            compact: compact,
+          ),
+        ];
     return LayoutBuilder(
       builder: (context, c) {
-        // Four in a row on a tablet, two by two on a phone.
-        final perRow = c.maxWidth >= 720 ? 4 : 2;
+        // Four in a row on a tablet — and, tighter, on a phone on its side,
+        // where height is what is missing; two by two on one upright.
+        final perRow = c.maxWidth >= 560 ? 4 : 2;
+        final compact = perRow == 4 && c.maxWidth < 720;
         const gap = 10.0;
         final w = (c.maxWidth - gap * (perRow - 1)) / perRow;
         return Wrap(
           spacing: gap,
           runSpacing: gap,
-          children: [for (final t in tiles) SizedBox(width: w, child: t)],
+          children: [
+            for (final t in tiles(compact)) SizedBox(width: w, child: t)
+          ],
         );
       },
     );

@@ -357,7 +357,7 @@ class RuleChoice extends StatelessWidget {
 /// Central that still has not answered after [patience] runs firmware
 /// older than protocol 3.18: the ring keeps turning and that is said
 /// under it ([rulesNeedFirmwareText]) — never a ring with no way out.
-class RuleTableLoading extends StatelessWidget {
+class RuleTableLoading extends ConsumerWidget {
   const RuleTableLoading({super.key, required this.what, this.blocked});
 
   /// "as regras" / "as ações".
@@ -367,8 +367,9 @@ class RuleTableLoading extends StatelessWidget {
   static const patience = Duration(seconds: 8);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final blocked = this.blocked;
+    final missing = ref.watch(configMissingTextProvider);
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: blocked != null
@@ -403,12 +404,12 @@ class RuleTableLoading extends StatelessWidget {
                     duration: patience,
                     builder: (context, t, _) => t < 1
                         ? const SizedBox.shrink()
-                        : const Padding(
-                            padding: EdgeInsets.only(top: 20),
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 20),
                             child: RuleNote(
                               icon: Icons.system_update_alt_rounded,
                               color: AppColors.trouble,
-                              child: Text(rulesNeedFirmwareText),
+                              child: Text(missing),
                             ),
                           ),
                   ),

@@ -479,9 +479,9 @@ class _DevicePopover extends ConsumerWidget {
             silenced: silenced,
             command: command,
           );
-          // The limits its readings are judged by (2026-12-03): on the
-          // central's tablet, for a unit that takes limits. A phone has no
-          // limits screen.
+          // The limits its readings are judged by (2026-12-03), for a unit
+          // that takes limits; on a phone once the central sent its tables
+          // (central-mirror.md §4.8).
           final Widget open = Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -489,7 +489,8 @@ class _DevicePopover extends ConsumerWidget {
               _OpenButton(
                 onTap: () => Navigator.of(context).pop(const _OpenDevice()),
               ),
-              if (!viewOnly && node.takesLimits) ...[
+              if (node.takesLimits &&
+                  (!viewOnly || ref.watch(limitTableProvider).known)) ...[
                 const SizedBox(height: 8),
                 _LimitsButton(
                   onTap: () => Navigator.of(context).pop(const _OpenLimits()),

@@ -74,8 +74,8 @@ alarms held on the panel, always** (decided 2026-10-03).
 | `{id}/cmd/{user}` | phone → central | no | an Administrador taps Testar on a unit | `unit_test` (§4.10), answered by a `test_answer` event; its steps follow as `command` events |
 | `{id}/cmd/{user}` | phone → central | no | an Administrador taps Reiniciar on a unit or on the Central | `unit_restart` (§4.11), answered by a `test_answer` event; its steps follow as `command` events |
 | `{id}/cmd/{user}` | phone → central | no | an Administrador taps Tornar root on Rede | `root_take` (§4.12), answered by a `test_answer` event; its steps follow as `command` events |
-| `{id}/cmd/{user}` *(planned 2026-10-28)* | phone → central | no | an Administrador edits Causa e efeito | `label_set` / `label_del` / `rule_set` / `rule_del` (§4.8) |
-| `{id}/rules` *(planned)* | central → cloud | no | watched: on hello, then on change | the label tables and the rule table **as the board confirmed them** (§4.8) |
+| `{id}/cmd/{user}` | phone → central | no | an Administrador changes Automação | `rule_*` / `action_*` / `limit_*` / `label_*` / `unit_place` (§4.8), answered by a `config_answer` event |
+| `{id}/state`, `"type":"config"` | central → cloud | no | watched: on hello, then on change | the zones, rules, actions and limits **as the board confirmed them** (§4.8) |
 | `{id}/mesh/up` · `{id}/mesh/down` *(planned, names to settle — Phase C)* | island root ↔ central | no | always while an island exists | SAFR frames, end-to-end authenticated, tunnelled over MQTT (`phase4-cause-and-effect-brief.md` §2.4) |
 
 Why the ping rides the bare `{id}` topic: a user's `Access_…` policy already allows publishing
@@ -536,21 +536,61 @@ Administrador, and the second went through. Now the check (`adminOf`) waits for 
 copy of the list and, when the user is not in it and the backend's list was not read yet in this
 run of the app, for that one (5 s at most) — "no" is never answered from a list that was not read.
 
-### 4.8 Causa e efeito from a phone (`{id}/cmd/{user}`) — planned 2026-10-28
+### 4.8 Automação from a phone — as built 2026-12-16
 
-The third exception to rule 2 (after Identificar and the Internet update), decided 2026-10-28:
-an **Administrador** may create, change and delete zones, endereçamentos and rules from the phone
-(protocol §14). Same path and same proof as §4.6: the phone publishes on its own `{id}/cmd/{user}`
-topic, the central reads who asked from the topic, checks Nível 4 in its access relations, applies the
-change to the board over USB and publishes the tables the board sent back on `{id}/rules`.
+The same Automação screens as on the tablet (Zonas, O que acontece, Ações, Limites dos sensores), on a
+phone and on the web. **Every user with access sees them; only an Administrador (Nível 4) or the Master
+changes anything.** Tested in the app's suite (phone and tablet joined by a fake broker); **not run on
+devices yet**. Firmware unchanged, AWS unchanged.
 
-- **The central must be online.** A change with the central offline is refused with a message on the
-  phone, never queued: nobody may believe a rule is active that the board never received.
-- **The phone shows the tables as the board confirmed them** (`RULE_TABLE` / `LABEL_TABLE` pages),
-  never as submitted; the ✓ on the matrix waits for the page.
-- The tablet shows who changed what; every change goes in the audit trail (`actor = remote:<name>`).
-- Payload: `{cmd: 'rule_set', rule: {...}}` etc. — one record per message, the same fields as the
-  protocol record; the central encodes the SAFR COMMAND.
+**The tables, central → phones: a second kind of message on `{id}/state`**, sent only while watched: on
+`hello`, then when the text of the message changes (looked at once a second). The topic is one the
+central may already publish and every user already receives, so no policy changes (the plan of
+2026-10-28 had a topic of its own, `{id}/rules`). An older phone finds no `units` in it and ignores it.
+
+```json
+{"v":1,"type":"config",
+ "labels":[[1,1,"Térreo"],[2,4,"Recepção"]],
+ "rules":{"rev":7,"at":"…","r":["<base64 of the 68-byte RULE>"]},
+ "actions":{"rev":2,"at":"…","r":["<base64 of the ACTION>"]},
+ "limits":{"rev":5,"at":"…","r":["<base64 of the 14-byte LIMIT>"]},
+ "runs":[[9,"…",3,1,"AA:…",1,60,["CC:…"]]]}
+```
+
+- Labels are `[kind, id, name]`; a rule, an action and a limit are the protocol's own records (§14, §15).
+- A table the board has not sent is **absent** — unknown, never empty. `runs`: the last 10 RULE_EVENTs.
+- The tables are **what the board confirmed**, never what somebody submitted.
+- The snapshot's units gained `zoneId`, `addrId`, `caps`, `snd` (what the sounder is doing).
+
+**One change, phone → central, on `{id}/cmd/{user}`:** `rule_set` / `rule_del`, `action_set` /
+`action_del`, `limit_set` / `limit_del`, `label_set` / `label_del`, `unit_place` (a unit's zone and
+endereçamento).
+
+```json
+{"v":1,"id":"mxq-1","type":"rule_set","ref":3,"value":"<record>","was":"<record>","name":"<account>"}
+```
+
+`was` is what the phone's table held when the user saved. The central (`remote_config.dart`), one change
+at a time and in order:
+
+1. who asked = the Identity ID in the topic; it must be an accepted Administrador or Master of this central;
+2. the board must be on the link; rules and actions do not change under a fire alarm, as on the tablet;
+3. the record must be one the board would take (valid, a zone that exists, a name not already used, the caps);
+4. its own table must still say `was` — otherwise "isto mudou na Central enquanto você editava": two
+   people never overwrite each other without knowing;
+5. then the tablet's own save runs (same SAFR command, same table asked back) and the audit line is
+   written as `remote:<name>`. A refusal of steps 1–4 is audited as `config_remote_refused`.
+
+The answer is the event `config_answer` (§4.2), `arg`: 2 heard, working · 1 the board took it · 0 refused,
+with the reason in words · 3 the board did not answer. The phone waits 8 s to be heard, then 25 s.
+
+- **"Confirmado" on the phone waits for the table** that comes back, exactly as on the tablet.
+- **Never queued.** Cloud down, central offline or central without its board: the screens stay readable
+  and say why nothing can be changed.
+- **No PIN on the phone**: the level granted on that central stands for it, and the central checks it again.
+- "Testar sem som" is IDENTIFY (§3.3): open to every user, as Identificar is (D3).
+- A central whose app is older sends no tables: the phone says so after 8 s instead of showing empty lists.
+- **Both sides need the new app**: the central's tablet and the phone.
 
 ### 4.5 `alarm` — the alarms held on the panel
 
@@ -649,6 +689,7 @@ Menu and actions — what a user gets:
 |---|---|---|
 | Principal, Dispositivos, Rede, Eventos | shown | the mirror (Eventos: the retained alarm message, §4.5) |
 | Armazenamento | shown (exists) | already published |
+| **Automação** | **shown** to every user; changed only by an Administrador or the Master, through the central (§4.8) | setup from afar; the central checks and makes every change |
 | Informações | not yet | the central does not publish it yet |
 | Atualizar dispositivos | shown, **view only** — no choosing, start, pause, cancel; no "Firmwares no tablet" | updates start on site |
 | Sobre, theme | shown | the phone's own |
@@ -660,7 +701,8 @@ Menu and actions — what a user gets:
 | Testar (a mains unit) | **shown** — an Administrador's, asked to the central (§4.10); disabled for everyone else, with why | raises a test event, changes nothing |
 | Reiniciar (any unit, and the Central's board) | **shown** — an Administrador's, asked to the central (§4.11); disabled for everyone else, with why | restarts the unit, erases nothing |
 | Tornar root (the line on Rede, when the central suggests a better root) | **shown** — an Administrador's, asked to the central (§4.12); disabled for everyone else, with why | changes which unit is the root; the mesh re-forms for some seconds |
-| Other unit actions (rename, zone, RESET / Rearmar, silence, retire, Sincronizar com a placa) | hidden | rule 2: no command from a phone |
+| Limites dos sensores (a unit's menu) | shown once the central sent its tables (§4.8) | opens Automação |
+| Other unit actions (rename, RESET / Rearmar, silence, retire, Sincronizar com a placa) | hidden | rule 2: no command from a phone |
 | A tap on a unit | its basics, Identificar, Testar and the Dispositivo screen, read only | — |
 
 What cannot be mirrored, as on the tablet: survey blinks, setup, button hold — they never cross the
@@ -710,6 +752,9 @@ With the mirror it would have stored and billed every frame batch.
 Both live policies already hold five versions (the AWS limit), so the oldest one is deleted before
 the new version is created.
 
+**Automação from a phone (§4.8, 2026-12-16): no cloud change** — it rides `{id}/state` and
+`{id}/cmd/{user}`, both already allowed.
+
 Not needed: any change to the user policies (`Access_…`, `SempreIoTCognitoPolicy`) or to the access
 lambdas.
 
@@ -758,3 +803,5 @@ Left for later: an IAM user with limited rights for cloud administration (today 
 8. **The better root, suggested and approved** (§4.12), with `BOARD_RSSI` and `COMMAND ROOT_TAKE`
    in the node and board images. **In code 2026-11-13**, tested in the app's suite, firmware built;
    not run on devices yet.
+9. **Automação from a phone** (§4.8). **In code 2026-12-16**, tested in the app's suite; not run on
+   devices yet.

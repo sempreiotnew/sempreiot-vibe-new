@@ -86,7 +86,8 @@ String tableSendText(TableSendState state, TableSave<Object?>? save,
               : 'a Central recusou: ${save!.refusal}',
           TableAck.noTable =>
             'a Central aceitou, mas não devolveu a tabela para conferir',
-          _ => 'a Central não respondeu · verifique o cabo USB',
+          _ =>
+            save?.refusal ?? 'a Central não respondeu · verifique o cabo USB',
         },
     };
 
@@ -197,7 +198,7 @@ class _TableSendSheetState extends ConsumerState<TableSendSheet> {
       if (!mounted) return;
       // No answer: nobody is there for the others either. A refusal is of
       // this entry alone.
-      if (!r.ok && r.detail == null) break;
+      if (r.isSilent) break;
     }
     if (mounted) setState(() => _running = false);
   }

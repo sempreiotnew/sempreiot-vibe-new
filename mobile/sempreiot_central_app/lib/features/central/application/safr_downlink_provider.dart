@@ -993,8 +993,30 @@ typedef SafrTxResult = ({SafrAckPayload? ack, int msgId});
 
 /// Outcome of a v3.2 lifecycle command (spec §7.5 DETAIL).
 class LifecycleResult {
-  const LifecycleResult(this.ok, this.detail);
+  const LifecycleResult(this.ok, this.detail)
+      : words = null,
+        _refused = false;
+
+  /// On a user's phone: the central refused the change, in its own words.
+  const LifecycleResult.refused(String this.words)
+      : ok = false,
+        detail = null,
+        _refused = true;
+
+  /// On a user's phone: no answer, and from whom.
+  const LifecycleResult.silent(String this.words)
+      : ok = false,
+        detail = null,
+        _refused = false;
+
   final bool ok;
+
+  /// What a phone was told; null on the tablet.
+  final String? words;
+  final bool _refused;
+
+  /// Nobody answered — as opposed to a refusal.
+  bool get isSilent => !ok && detail == null && !_refused;
 
   /// Null = the root never ACKed (timeout).
   final SafrAckDetail? detail;

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/app_database.dart';
 import '../domain/safr/safr_v2_payloads.dart';
+import 'central_mirror_viewer.dart';
 
 /// The board's zone / endereçamento tables as last mirrored (protocol
 /// §14.2), live from the database.
@@ -38,6 +39,11 @@ class LabelIndex {
 }
 
 final labelIndexProvider = Provider<LabelIndex>((ref) {
+  if (ref.watch(viewedCentralProvider) != null) {
+    // A phone viewing a central: its labels, through the mirror.
+    return ref.watch(centralMirrorProvider.select((v) => v.config?.labels)) ??
+        const LabelIndex.empty();
+  }
   final rows = ref.watch(deviceLabelsProvider).valueOrNull;
   if (rows == null) return const LabelIndex.empty();
   return LabelIndex({for (final r in rows) (r.kind, r.labelId): r.name});

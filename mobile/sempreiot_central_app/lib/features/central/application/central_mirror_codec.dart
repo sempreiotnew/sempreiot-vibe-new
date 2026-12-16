@@ -430,6 +430,12 @@ Map<String, dynamic> _unitToJson(TopologyNode n, {bool volatile = true}) => {
       // The user's limits it says are crossed (2026-12-09): what a phone
       // draws its readings' status from. Absent = none, or an older central.
       if (n.limitWarnings != 0) 'lim': n.limitWarnings,
+      // What "Automação" needs of a unit (2026-12-16): its zone and
+      // endereçamento by id, what it can do, what its sounder is doing.
+      if ((n.zoneId ?? 0) != 0) 'zoneId': n.zoneId,
+      if ((n.addressId ?? 0) != 0) 'addrId': n.addressId,
+      if (n.caps != null) 'caps': n.caps,
+      if (n.sounderMode != null) 'snd': n.sounderMode,
     };
 
 String encodeMirrorState({
@@ -527,6 +533,10 @@ TopologyNode? _unitFromJson(Object? raw, DateTime fallbackSeen) {
     alarmTempTenths: (raw['alarmTemp'] as num?)?.toInt(),
     sensorWet: raw['wet'] == true,
     limitWarnings: (raw['lim'] as num?)?.toInt() ?? 0,
+    zoneId: (raw['zoneId'] as num?)?.toInt(),
+    addressId: (raw['addrId'] as num?)?.toInt(),
+    caps: (raw['caps'] as num?)?.toInt(),
+    sounderMode: (raw['snd'] as num?)?.toInt(),
   );
 }
 
@@ -589,6 +599,10 @@ abstract final class MirrorEventKind {
   /// The central's answer to a phone's `test_start` / `test_cancel` (§4.9):
   /// `arg` as [MirrorOtaAnswer] (started / refused), `text` the reason.
   static const testAnswer = 'test_answer';
+
+  /// The central's answer to a phone's change of "Automação" (§4.8): `arg`
+  /// as [MirrorOtaAnswer] (started = the board took it), `text` why not.
+  static const configAnswer = 'config_answer';
 }
 
 /// [MirrorEventKind.otaAnswer]'s — and [MirrorEventKind.testAnswer]'s — `arg`.
@@ -598,6 +612,9 @@ abstract final class MirrorOtaAnswer {
 
   /// Heard and being worked on (the image may have to be downloaded first).
   static const working = 2;
+
+  /// A change of "Automação" the board never answered.
+  static const boardSilent = 3;
 }
 
 class MirrorFrames {

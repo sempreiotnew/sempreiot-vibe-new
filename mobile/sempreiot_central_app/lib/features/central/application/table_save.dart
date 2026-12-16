@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/app_database.dart';
 import '../domain/safr/safr_v2_payloads.dart';
+import 'central_mirror_viewer.dart';
 import 'credentials_admin_provider.dart';
 import 'safr_downlink_provider.dart';
 
@@ -33,6 +34,8 @@ class TableSave<T> {
   final Object id;
   final T? value;
   final TableAck ack;
+
+  /// Why it was refused, or — on a phone — who did not answer.
   final String? refusal;
 
   /// When the table holding it arrived.
@@ -113,15 +116,22 @@ abstract class TableSaveController<K extends Object, T extends Object>
 
   @override
   Map<K, TableSave<T>> build() {
+    // On a phone, another central opened: its tables have other saves.
+    ref.watch(viewedCentralProvider);
     listenTable(tableChanged);
     ref.onDispose(() => _ask?.cancel());
     return const {};
   }
 
-  /// Sends [value] (null = delete) with [by], and follows it.
+  /// Sends [value] (null = delete) with [by], and follows it. [actor]: who
+  /// the audit names when it was a phone that asked (`remote:<name>`).
   @protected
-  Future<LifecycleResult> send(K id, T? value, EditorRole role,
-      Future<LifecycleResult> Function() by) async {
+  Future<LifecycleResult> send(
+      K id, T? value, EditorRole role, Future<LifecycleResult> Function() by,
+      {String? actor}) async {
+    // A phone keeps no audit: the central that made the change does. Asked
+    // now, not after the answer: the user may have left that central by then.
+    final remote = ref.read(viewedCentralProvider) != null;
     final before = held(id);
     state = {...state, id: TableSave<T>(id: id, value: value)};
     final r = await by();
@@ -132,12 +142,15 @@ abstract class TableSaveController<K extends Object, T extends Object>
         id: current.copyWith(
           ack: r.ok
               ? TableAck.ok
-              : r.detail == null
+              : r.isSilent
                   ? TableAck.noAnswer
                   : TableAck.refused,
-          refusal: r.ok || r.detail == null || r.detail == SafrAckDetail.none
+          refusal: r.ok
               ? null
-              : refusalWords(id, value, r.detail!),
+              : r.words ??
+                  (r.detail == null || r.detail == SafrAckDetail.none
+                      ? null
+                      : refusalWords(id, value, r.detail!)),
         ),
       };
       tableChanged();
@@ -148,10 +161,12 @@ abstract class TableSaveController<K extends Object, T extends Object>
         _askAgain(firstAsk);
       }
     }
-    final (action, detail) = auditOf(id, value, before);
-    await ref
-        .read(appDatabaseProvider)
-        .addAudit(role.auditName, action, {...detail, 'ok': r.ok});
+    if (!remote) {
+      final (action, detail) = auditOf(id, value, before);
+      await ref
+          .read(appDatabaseProvider)
+          .addAudit(actor ?? role.auditName, action, {...detail, 'ok': r.ok});
+    }
     return r;
   }
 
