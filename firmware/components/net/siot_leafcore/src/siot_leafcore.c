@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "driver/rtc_io.h"
+#include "esp_rtc_time.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -146,6 +147,7 @@ static const char *cause_name(esp_sleep_wakeup_cause_t c)
     switch (c) {
     case ESP_SLEEP_WAKEUP_TIMER: return "timer";
     case ESP_SLEEP_WAKEUP_EXT1:  return "button";
+    case ESP_SLEEP_WAKEUP_EXT0:  return "sensor (GPIO 4 high)";
     default:                     return "power-on";
     }
 }
@@ -1157,6 +1159,231 @@ static void setup_mode(void)
     ESP_LOGW(TAG, "setup over: sleeping until the button is pressed");
 }
 
+/* ---- the DTR wake (sensor pin HIGH, ext0; the button keeps ext1 LOW) --------
+ * ext1 has one level for all its pins on the ESP32-S3; ext0 takes one pin with
+ * its own. Every wake says in one "DTR" block what reached the pin, and when
+ * something is wrong, the likely cause. */
+#define DTR_PERIOD_MS   10000  /* the sensor's DRDY period (0x0E AMM = 0.1 Hz) */
+#define DTR_DUE_MS      13000  /* asleep longer than this: a signal must have come */
+#define DTR_VIH_MV      2475   /* 0.75 x 3.3 V: what the ESP32-S3 guarantees to read as high */
+
+static const char *TAG_DTR = "DTR";
+static RTC_DATA_ATTR struct {
+    uint64_t slept_at_us;   /* RTC time of the last sleep (0 = none since power-on) */
+    uint64_t hb_due_us;     /* RTC time of the next heartbeat: a sensor wake must not push it away */
+    uint32_t ok, missed, bad;
+    bool     armed;         /* GPIO 4 was a wake source in the last sleep */
+    bool     fast;          /* the wake before this one was an immediate sensor wake */
+} s_dtr;
+
+static void dtr_report(esp_sleep_wakeup_cause_t cause)
+{
+    const int pin = siot_board_def()->sensor_int;
+    if (pin == SIOT_PIN_NONE) {
+        ESP_LOGE(TAG_DTR, "PROBLEM: model %s has no sensor pins, GPIO 4 is not watched. Flash with --model SIOT-SMOKE-01",
+                 siot_board_def()->model);
+        return;
+    }
+    siot_sensor_dtr_t d;
+    siot_sensor_dtr_get(&d);
+    const bool slept = s_dtr.slept_at_us != 0 && cause != ESP_SLEEP_WAKEUP_UNDEFINED;
+    const uint32_t ms = slept ? (uint32_t)((esp_rtc_get_time_us() - s_dtr.slept_at_us) / 1000) : 0;
+    const bool drdy = d.status_ok && (d.status & SIOT_SENSOR_INT_DRDY);
+
+    ESP_LOGW(TAG_DTR, "---- woke by %s, %lu ms after going to sleep (GPIO %d %s) ----", cause_name(cause),
+             (unsigned long)ms, pin, !slept ? "not armed yet" : s_dtr.armed ? "armed" : "NOT armed");
+    ESP_LOGW(TAG_DTR, "pin: shifter closed (as asleep) %d mV, reads %d | shifter open %d mV, reads %d", d.mv_closed,
+             d.level_closed, d.mv_open, d.level_open);
+    ESP_LOGW(TAG_DTR, "sensor: %s, status 0x04 = 0x%02X (new data %s), configuration %s", d.found ? "answers" : "NO ANSWER",
+             d.status, !d.status_ok ? "unknown" : drdy ? "YES" : "no",
+             d.config_kept ? "kept" : d.config_ok ? "written now" : "NOT WRITTEN");
+
+    const bool fast = slept && cause == ESP_SLEEP_WAKEUP_EXT0 && ms < 2000;
+    if (!d.found) {
+        s_dtr.bad++;
+        ESP_LOGE(TAG_DTR, "PROBLEM: the sensor does not answer on I2C. Likely: sensor without 1.8 V, level shifter not"
+                          " enabled (GPIO 38), or SDA / SCL (GPIO 1 / 2)");
+    } else if (!d.config_ok) {
+        s_dtr.bad++;
+        ESP_LOGE(TAG_DTR, "PROBLEM: the sensor did not keep what was written. Likely: I2C damaged at the level shifter"
+                          " (1.8 V side pull-ups)");
+    } else if (!slept) {
+        ESP_LOGW(TAG_DTR, "power-on: sensor ready, first sensor wake expected about 10 s after going to sleep");
+    } else if (!d.config_kept) {
+        s_dtr.bad++;
+        ESP_LOGE(TAG_DTR, "PROBLEM: the sensor lost its configuration while asleep, so its pin was off. Likely: the 1.8 V"
+                          " supply drops when the ESP32 sleeps");
+    } else if (cause == ESP_SLEEP_WAKEUP_EXT0 && fast && s_dtr.fast) {
+        s_dtr.bad++;
+        ESP_LOGE(TAG_DTR, "PROBLEM: immediate wakes in a row, not every 10 s. Likely: something else drives the wire high"
+                          " (external pull-up, smoke sensor)");
+    } else if (cause == ESP_SLEEP_WAKEUP_EXT0 && !drdy) {
+        s_dtr.bad++;
+        ESP_LOGE(TAG_DTR, "PROBLEM: GPIO %d woke the unit but the sensor has no new data: the high did not come from it."
+                          " Likely: noise, a pull-up, or the smoke sensor on the same wire", pin);
+    } else if (cause == ESP_SLEEP_WAKEUP_EXT0) {
+        s_dtr.ok++;
+        ESP_LOGW(TAG_DTR, "OK: the sensor's HIGH woke the ESP32");
+        if (d.mv_closed >= 0 && d.mv_closed < DTR_VIH_MV) {
+            ESP_LOGW(TAG_DTR, "note: %d mV works on this unit but is below the %d mV the ESP32-S3 guarantees as high: no"
+                              " margin without a level shifter on this wire", d.mv_closed, DTR_VIH_MV);
+        }
+    } else if (ms < DTR_DUE_MS) {
+        ESP_LOGW(TAG_DTR, "fine: woken by %s before the sensor's next signal was due", cause_name(cause));
+    } else if (!s_dtr.armed) {
+        ESP_LOGE(TAG_DTR, "PROBLEM: no sensor wake because GPIO %d was not armed (see the line before that sleep)", pin);
+    } else {
+        s_dtr.missed++;
+        if (!d.status_ok) {
+            ESP_LOGE(TAG_DTR, "PROBLEM: missed signal, and register 0x04 could not be read. Likely: unstable I2C");
+        } else if (!drdy) {
+            ESP_LOGE(TAG_DTR, "PROBLEM: the sensor had no new data in %lu ms. Likely: it is not measuring by itself"
+                              " (0x0E / 0x0F), the wire is not to blame", (unsigned long)ms);
+        } else if (d.mv_open >= 0 && d.mv_open < 300) {
+            ESP_LOGE(TAG_DTR, "PROBLEM: the sensor raised its pin but GPIO %d is at %d mV. Likely: the wire from HDC2080 pin 4"
+                              " is open, or something holds it low (smoke sensor)", pin, d.mv_open);
+        } else if (d.mv_closed >= 0 && d.mv_closed < 300) {
+            ESP_LOGE(TAG_DTR, "PROBLEM: the signal arrives only with the level shifter open (%d mV; closed %d mV). Likely:"
+                              " the wire goes through the shifter, which is closed while asleep (GPIO 38)", d.mv_open, d.mv_closed);
+        } else if (d.level_closed == 0) {
+            ESP_LOGE(TAG_DTR, "PROBLEM: the signal arrives at %d mV and the ESP32 reads it as LOW. Likely: the level is too low"
+                              " for a 3.3 V input, this wire needs a level shifter", d.mv_closed);
+        } else {
+            ESP_LOGE(TAG_DTR, "PROBLEM: the pin is high now (%d mV) but did not wake the ESP32. Likely: the level is at the"
+                              " limit; below %d mV a high is not guaranteed", d.mv_closed, DTR_VIH_MV);
+        }
+    }
+    s_dtr.fast = fast;
+    ESP_LOGW(TAG_DTR, "since power-on: %lu good sensor wakes, %lu missed, %lu other problems", (unsigned long)s_dtr.ok,
+             (unsigned long)s_dtr.missed, (unsigned long)s_dtr.bad);
+}
+
+/* Once per power-on, before the first sleep: does the signal reach GPIO 4 while
+ * the ESP32 is awake? It separates "the signal never arrives" from "it arrives
+ * and does not wake the chip". */
+#define DTR_AWAKE_WATCH_MS 12000
+#define DTR_HOLD_S         30
+/* The sensor drives its pin high for DTR_HOLD_S: time to measure with a multimeter
+ * at the sensor's pin 4 and at GPIO 4. No reading, no pulse, no sleep involved. */
+static void dtr_hold_check(int pin)
+{
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < 3 && err != ESP_OK; i++) {
+        if (i > 0) vTaskDelay(pdMS_TO_TICKS(50));
+        err = siot_sensor_dtr_hold_high(true);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_DTR, "HOLD CHECK PROBLEM: the sensor did not take the command to hold its pin high (%s). Likely: its 1.8 V"
+                          " supply, the level shifter (GPIO 38) or SDA / SCL. The wire was not tested", esp_err_to_name(err));
+    } else {
+        ESP_LOGW(TAG_DTR, "==== HOLD CHECK: the sensor was told to hold pin 4 HIGH for %d s. MEASURE NOW ====", DTR_HOLD_S);
+        int level = 0, mv = 0, low = INT32_MAX, high = 0, reads_high = 0, n = 0;
+        for (int s = 0; s < DTR_HOLD_S; s++) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            siot_sensor_dtr_sample(&level, &mv);
+            n++;
+            reads_high += level == 1;
+            if (mv < low) low = mv;
+            if (mv > high) high = mv;
+            if (s % 5 == 4) ESP_LOGW(TAG_DTR, "hold: %d s left, GPIO %d at %d mV, reads %d", DTR_HOLD_S - 1 - s, pin, mv, level);
+        }
+        if (high < 300) {
+            ESP_LOGE(TAG_DTR, "HOLD CHECK PROBLEM: the sensor confirmed the command, GPIO %d stayed at %d mV. Multimeter on HDC2080"
+                              " pin 4: 1.8 V there = the wire to GPIO %d is open; 0 V there = shorted or held low (smoke sensor),"
+                              " or pin 4 is not soldered", pin, high, pin);
+        } else if (reads_high == n) {
+            ESP_LOGW(TAG_DTR, "HOLD CHECK OK: GPIO %d at %d..%d mV, read as HIGH %d of %d times", pin, low, high, reads_high, n);
+        } else {
+            ESP_LOGE(TAG_DTR, "HOLD CHECK PROBLEM: GPIO %d at %d..%d mV, read as HIGH only %d of %d times. Likely: the level is too"
+                              " low for the ESP32, or the contact is poor", pin, low, high, reads_high, n);
+        }
+    }
+    err = siot_sensor_dtr_hold_high(false);
+    ESP_LOGW(TAG_DTR, "back to the 10 s signal: %s", esp_err_to_name(err));
+}
+
+static void dtr_awake_check(int pin)
+{
+    siot_sensor_dtr_t d;
+    siot_sensor_dtr_get(&d);
+    ESP_LOGW(TAG_DTR, "==== AWAKE CHECK, do not touch the unit: watching GPIO %d for %d s ====", pin, DTR_AWAKE_WATCH_MS / 1000);
+    ESP_LOGW(TAG_DTR, "at startup: sensor %s, configuration %s", d.found ? "answered" : "DID NOT ANSWER",
+             d.config_ok ? "written and read back right" : "NOT written");
+    uint8_t status;
+    int level, mv;
+    const esp_err_t before = siot_sensor_dtr_release(&status, &level, &mv);
+    const bool cfg = siot_sensor_dtr_config_ok();
+    ESP_LOGW(TAG_DTR, "now: register 0x04 read %s, configuration %s, GPIO %d %d mV", esp_err_to_name(before),
+             cfg ? "still right" : "LOST or unreadable", pin, mv);
+
+    const int64_t t0 = now_ms();
+    int top = mv;
+    bool up = false;
+    while (!up && now_ms() - t0 < DTR_AWAKE_WATCH_MS) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        siot_sensor_dtr_sample(&level, &mv);
+        if (mv > top) top = mv;
+        up = level == 1 || mv >= 300;
+    }
+    const int took = (int)(now_ms() - t0);
+    int level2, mv2;
+    const esp_err_t after = siot_sensor_dtr_release(&status, &level2, &mv2);
+    const bool drdy = after == ESP_OK && (status & SIOT_SENSOR_INT_DRDY);
+
+    if (up && level == 1 && drdy) {
+        ESP_LOGW(TAG_DTR, "AWAKE CHECK OK: the signal arrived after %d ms at %d mV and reads as HIGH; after reading 0x04 the"
+                          " pin is at %d mV", took, mv, mv2);
+    } else if (up && level == 1) {
+        ESP_LOGE(TAG_DTR, "AWAKE CHECK PROBLEM: GPIO %d went high (%d mV) but the sensor reports no new data (0x04 = 0x%02X, %s)."
+                          " Likely: another source on the wire", pin, mv, status, esp_err_to_name(after));
+    } else if (up) {
+        ESP_LOGE(TAG_DTR, "AWAKE CHECK PROBLEM: the signal arrives at %d mV and the ESP32 reads it as LOW. Likely: the level is"
+                          " too low, this wire needs a level shifter", mv);
+    } else if (after != ESP_OK) {
+        ESP_LOGE(TAG_DTR, "AWAKE CHECK PROBLEM: no signal (highest %d mV) and the sensor does not answer any more (%s). Likely: its"
+                          " 1.8 V supply, or the level shifter (GPIO 38)", top, esp_err_to_name(after));
+    } else if (drdy) {
+        ESP_LOGE(TAG_DTR, "AWAKE CHECK PROBLEM: the sensor has new data but GPIO %d stayed at %d mV. Likely: the wire from HDC2080"
+                          " pin 4 is open, or something holds it low (smoke sensor)", pin, top);
+    } else {
+        ESP_LOGE(TAG_DTR, "AWAKE CHECK PROBLEM: the sensor answers but took no new reading in %d s (configuration %s). Likely: it is"
+                          " not measuring by itself", DTR_AWAKE_WATCH_MS / 1000, cfg ? "right" : "LOST");
+    }
+}
+
+/* Last thing before sleep: release the pin, and arm it only when it is low (a
+ * pin already high would wake the unit at once, for ever). */
+static void dtr_arm(void)
+{
+    const int pin = siot_board_def()->sensor_int;
+    s_dtr.armed = false;
+    if (pin == SIOT_PIN_NONE || !rtc_gpio_is_valid_gpio((gpio_num_t)pin)) return;
+    if (s_dtr.slept_at_us == 0) {
+        siot_sensor_dtr_trace_report();
+        dtr_hold_check(pin);
+        dtr_awake_check(pin);
+    }
+    uint8_t status;
+    int level, mv;
+    const esp_err_t rel = siot_sensor_dtr_release(&status, &level, &mv);
+    if (rel != ESP_OK) {
+        ESP_LOGE(TAG_DTR, "PROBLEM: the sensor does not answer just before sleep (%s): it may not signal at all", esp_err_to_name(rel));
+    }
+    if (level != 0) {
+        ESP_LOGE(TAG_DTR, "PROBLEM: GPIO %d is still high (%d mV) after %s: NOT armed for this sleep. Likely: external pull-up"
+                          " or another chip on the wire", pin, mv,
+                 rel == ESP_OK ? "the sensor was told to release it" : "a FAILED read of register 0x04");
+    } else {
+        rtc_gpio_pullup_dis((gpio_num_t)pin);
+        rtc_gpio_pulldown_en((gpio_num_t)pin);
+        esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON); /* ext0 and the pull-down need it */
+        const esp_err_t err = esp_sleep_enable_ext0_wakeup((gpio_num_t)pin, 1);
+        s_dtr.armed = err == ESP_OK;
+        ESP_LOGW(TAG_DTR, "going to sleep: GPIO %d low (%d mV), wake on HIGH: %s", pin, mv, esp_err_to_name(err));
+    }
+    vTaskDelay(pdMS_TO_TICKS(20)); /* let the UART finish the line */
+}
+
 static void leaf_sleep(uint32_t ms, bool timer)
 {
     led_off();
@@ -1177,6 +1404,12 @@ static void leaf_sleep(uint32_t ms, bool timer)
         esp_sleep_enable_ext1_wakeup_io(1ULL << s_button_pin, ESP_EXT1_WAKEUP_ANY_LOW);
     }
     if (timer) esp_sleep_enable_timer_wakeup((uint64_t)ms * 1000ULL);
+#endif
+#if CONFIG_SIOT_LEAF_SLEEP_DEEP
+    if (timer) { /* not in setup mode: the sensor was never started there */
+        dtr_arm();
+        s_dtr.slept_at_us = esp_rtc_get_time_us();
+    }
 #endif
 #if CONFIG_SIOT_LEAF_SLEEP_DEEP
     esp_deep_sleep_start();
@@ -1343,11 +1576,29 @@ void siot_leafcore_run(bool has_code)
     siot_safr_register(SAFR_MSG_ACK, on_ack, NULL);
     siot_safr_register(SAFR_MSG_PARENT_OFFER, on_offer, NULL);
     siot_safr_register(SAFR_MSG_COMMAND, on_command, NULL);
+    siot_sensor_use_drdy_wake();
     siot_sensor_init();
     ESP_LOGI(TAG, "leaf ready: system_id=0x%04X name=\"%s\" ch=%u hb=%us sensors=%s", s_code->system_id,
              s_code->name, s_rtc.channel, CONFIG_SIOT_LEAF_HB_INTERVAL_S, siot_sensor_backend());
 
     esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    dtr_report(cause);
+    if (s_dtr.slept_at_us == 0) siot_sensor_dtr_trace_start(); /* power-on: until dtr_arm */
+    if (cause == ESP_SLEEP_WAKEUP_EXT0) {
+        siot_sensor_env_t e;
+        if (siot_sensor_env_read(&e)) {
+            ESP_LOGW(TAG_DTR, "reading: %.2f C, %.2f %%RH", (double)e.temp_c100 / 100, (double)e.rh_c100 / 100);
+        }
+        /* A press during a sensor wake is still a press; and the heartbeat keeps its own time. */
+        const int64_t left_ms = ((int64_t)s_dtr.hb_due_us - (int64_t)esp_rtc_get_time_us()) / 1000;
+        if (s_button_pin != SIOT_PIN_NONE && siot_hal_gpio_read(s_button_pin) == 0) {
+            cause = ESP_SLEEP_WAKEUP_EXT1;
+        } else if (left_ms > 500 && left_ms <= HB_INTERVAL_MS) {
+            leaf_sleep((uint32_t)left_ms, true); /* nothing to send: no radio on this wake */
+        } else {
+            cause = ESP_SLEEP_WAKEUP_TIMER;
+        }
+    }
     for (;;) {
         one_wake(cause);
         while (now_ms() < s_led_until_ms) pump(50); /* the heartbeat's blue / cyan / red play to the end */
@@ -1364,6 +1615,7 @@ void siot_leafcore_run(bool has_code)
             vTaskDelay(pdMS_TO_TICKS(50)); /* let the UART finish the line */
             esp_restart();
         }
+        s_dtr.hb_due_us = esp_rtc_get_time_us() + (uint64_t)left * 1000ULL;
         leaf_sleep(left, true);
         cause = s_sim_cause; /* LIGHT / NONE only; DEEP never gets here */
     }

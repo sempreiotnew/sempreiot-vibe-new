@@ -62,6 +62,36 @@ uint8_t siot_sensor_int_status(void);
 /* The GPIO the sensor's interrupt arrives on (active low), or -1. */
 int siot_sensor_int_pin(void);
 
+/* ---- the DTR wake check (battery image, branch feature/dtr) ----------------
+ * Call before siot_sensor_init(): the sensor then measures every 10 s and raises
+ * its pin HIGH at each new reading (DRDY), instead of the temperature threshold. */
+void siot_sensor_use_drdy_wake(void);
+#define SIOT_SENSOR_INT_DRDY 0x80
+/* What siot_sensor_init() found, before it released the pin. -1 = not measured. */
+typedef struct {
+    bool    found;        /* an HDC2080 answered on I2C */
+    bool    config_kept;  /* it still had its configuration (false after a power-on) */
+    bool    config_ok;    /* configured, and read back right */
+    bool    status_ok;    /* status below was read */
+    uint8_t status;       /* register 0x04; bit 7 = DRDY */
+    int     level_closed, mv_closed; /* the wire with the level shifter closed, as during sleep */
+    int     level_open, mv_open;     /* the wire with the level shifter open */
+} siot_sensor_dtr_t;
+void siot_sensor_dtr_get(siot_sensor_dtr_t *out);
+/* Read-and-clear register 0x04 (three tries), then sample the wire. */
+esp_err_t siot_sensor_dtr_release(uint8_t *status, int *level, int *mv);
+/* Sample the wire alone: nothing is read from the sensor, the pin stays as it is. */
+void siot_sensor_dtr_sample(int *level, int *mv);
+/* The sensor still holds the DRDY configuration (read over I2C now). */
+bool siot_sensor_dtr_config_ok(void);
+/* The sensor holds its pin HIGH without a break (read back; ESP_ERR_INVALID_RESPONSE =
+ * not held), for a multimeter. false = back to the DRDY signal. */
+esp_err_t siot_sensor_dtr_hold_high(bool on);
+/* Probe the sensor every 100 ms and log the moment it stops answering; the report
+ * ends that and, when it is silent, tries what brings it back ("RECOVERY n/4"). */
+void siot_sensor_dtr_trace_start(void);
+void siot_sensor_dtr_trace_report(void);
+
 #ifdef __cplusplus
 }
 #endif

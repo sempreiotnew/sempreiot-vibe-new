@@ -81,6 +81,19 @@ void siot_sensor_read(siot_sensor_reading_t *out)
 esp_err_t siot_sensor_heat_arm(uint8_t th_code) { (void)th_code; return ESP_OK; }
 uint8_t   siot_sensor_int_status(void) { return 0; }
 int       siot_sensor_int_pin(void) { return -1; }
+void      siot_sensor_use_drdy_wake(void) {}
+void      siot_sensor_dtr_get(siot_sensor_dtr_t *out) { *out = (siot_sensor_dtr_t){0}; }
+esp_err_t siot_sensor_dtr_release(uint8_t *status, int *level, int *mv)
+{
+    *status = 0;
+    *level = *mv = -1;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+void      siot_sensor_dtr_sample(int *level, int *mv) { *level = *mv = -1; }
+bool      siot_sensor_dtr_config_ok(void) { return false; }
+esp_err_t siot_sensor_dtr_hold_high(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
+void      siot_sensor_dtr_trace_start(void) {}
+void      siot_sensor_dtr_trace_report(void) {}
 
 uint8_t siot_sensor_battery_pct(void) { return (uint8_t)CONFIG_SIOT_SENSOR_MOCK_BATTERY_PCT; }
 
@@ -108,6 +121,14 @@ void siot_sensor_read(siot_sensor_reading_t *out)
 esp_err_t siot_sensor_heat_arm(uint8_t th_code) { return hdc2080_arm(th_code); }
 uint8_t   siot_sensor_int_status(void) { return hdc2080_int_status(); }
 int       siot_sensor_int_pin(void) { return hdc2080_int_pin(); }
+void      siot_sensor_use_drdy_wake(void) { hdc2080_use_drdy_wake(); }
+void      siot_sensor_dtr_get(siot_sensor_dtr_t *out) { hdc2080_dtr_get(out); }
+esp_err_t siot_sensor_dtr_release(uint8_t *status, int *level, int *mv) { return hdc2080_dtr_release(status, level, mv); }
+void      siot_sensor_dtr_sample(int *level, int *mv) { hdc2080_dtr_sample(level, mv); }
+bool      siot_sensor_dtr_config_ok(void) { return hdc2080_dtr_config_ok(); }
+esp_err_t siot_sensor_dtr_hold_high(bool on) { return hdc2080_dtr_hold_high(on); }
+void      siot_sensor_dtr_trace_start(void) { hdc2080_dtr_trace_start(); }
+void      siot_sensor_dtr_trace_report(void) { hdc2080_dtr_trace_report(); }
 
 uint8_t siot_sensor_battery_pct(void) { return NA_U8; } /* the battery ADC is not read yet */
 

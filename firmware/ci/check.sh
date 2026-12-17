@@ -118,6 +118,8 @@ compgen -G "$FW_DIR/apps/node/build-mock*" > /dev/null \
 { grep -qs '^CONFIG_SIOT_SENSOR_BUS_DIAG=y' "$FW_DIR/apps/node/sdkconfig" "$FW_DIR/apps/node/sdkconfig.defaults" \
       "$FW_DIR/apps/leaf/sdkconfig" "$FW_DIR/apps/leaf/sdkconfig.defaults"; } \
     && RELAXED+=("item 16: the HDC2080 bus check is on (CONFIG_SIOT_SENSOR_BUS_DIAG=y in a node or leaf configuration)")
+grep -q 'siot_sensor_use_drdy_wake();' "$FW_DIR/components/net/siot_leafcore/src/siot_leafcore.c" \
+    && RELAXED+=("item 17 leaf: the sensor wakes the battery unit every 10 s (the DTR wake check, siot_sensor_use_drdy_wake)")
 for app in node leaf; do
     cfg="$FW_DIR/apps/$app/sdkconfig"
     grep -q '^CONFIG_SIOT_FEATURE_SENSING=y' "$cfg" || continue

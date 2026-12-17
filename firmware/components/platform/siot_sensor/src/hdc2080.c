@@ -31,6 +31,9 @@
 #if !CONFIG_SIOT_SENSOR_MOCK
 
 #include "driver/gpio.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
@@ -53,6 +56,10 @@ static const char *TAG = "hdc2080";
 #define INT_ENABLE_TH_ONLY 0x40 /* TH_ENABLE; DRDY, TL, HH, HL off */
 /* AMM = 101 (1 Hz), heater off, DRDY/INT_EN = 1, INT_POL = 0 (active low), INT_MODE = 0 (latched) */
 #define CONFIG_VALUE       0x54
+/* The DTR wake check (siot_sensor_use_drdy_wake, battery image): DRDY_ENABLE alone, and
+ * AMM = 011 (one sample every 10 s), DRDY/INT_EN = 1, INT_POL = 1 (active HIGH), INT_MODE = 0 */
+#define INT_ENABLE_DRDY    0x80
+#define CONFIG_DRDY        0x36
 #define CONFIG_SOFT_RESET  0x80
 #define MEAS_14BIT_BOTH    0x00 /* 14 bit T, 14 bit RH, humidity + temperature */
 #define MEAS_TRIGGER       0x01 /* starts the conversions (and the auto mode) */
@@ -76,7 +83,49 @@ static bool    s_present;      /* the model has a sensor bus */
 static bool    s_found;        /* an HDC2080 answered with its identity */
 static uint8_t s_th_code = TH_CODE_57C;
 static uint8_t s_since_readback;
+static uint8_t s_want_ie = INT_ENABLE_TH_ONLY, s_want_cfg = CONFIG_VALUE;
+static bool    s_drdy;         /* DRDY on an active-high pin instead of the temperature threshold */
+static uint8_t s_addr;         /* where the sensor answered */
+static int     s_open_ms = -1; /* level-shifter enable to first answer, at start */
+static siot_sensor_dtr_t s_dtr; /* what hdc2080_init found, for the caller's log */
 static uint32_t s_reads_ok, s_reads_failed, s_config_lost; /* since boot, for the logs */
+
+/* The interrupt wire: its digital level and its voltage (ADC), pull-down on.
+ * The ADC driver turns the pulls and the digital input off, so they are set after it. */
+static void int_pin_sample(int *level, int *mv)
+{
+    *level = -1;
+    *mv = -1;
+    if (s_int_pin == SIOT_PIN_NONE) return;
+    adc_unit_t unit;
+    adc_channel_t ch;
+    adc_oneshot_unit_handle_t adc = NULL;
+    adc_cali_handle_t cali = NULL;
+    if (adc_oneshot_io_to_channel(s_int_pin, &unit, &ch) == ESP_OK) {
+        const adc_oneshot_unit_init_cfg_t ucfg = {.unit_id = unit};
+        const adc_oneshot_chan_cfg_t ccfg = {.atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT};
+        const adc_cali_curve_fitting_config_t kcfg = {
+            .unit_id = unit, .chan = ch, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT};
+        if (adc_oneshot_new_unit(&ucfg, &adc) != ESP_OK) adc = NULL;
+        else if (adc_oneshot_config_channel(adc, ch, &ccfg) != ESP_OK ||
+                 adc_cali_create_scheme_curve_fitting(&kcfg, &cali) != ESP_OK) cali = NULL;
+    }
+    const gpio_config_t in = {.pin_bit_mask = 1ULL << s_int_pin, .mode = GPIO_MODE_INPUT,
+                              .pull_down_en = GPIO_PULLDOWN_ENABLE};
+    gpio_config(&in);
+    esp_rom_delay_us(500);
+    if (cali != NULL) {
+        int sum = 0, n = 0;
+        for (int i = 0; i < 16; i++) {
+            int v;
+            if (adc_oneshot_get_calibrated_result(adc, cali, ch, &v) == ESP_OK) { sum += v; n++; }
+        }
+        if (n > 0) *mv = sum / n;
+        adc_cali_delete_scheme_curve_fitting(cali);
+    }
+    if (adc != NULL) adc_oneshot_del_unit(adc);
+    *level = gpio_get_level((gpio_num_t)s_int_pin);
+}
 
 static void shifter_set(int level)
 {
@@ -130,7 +179,7 @@ static bool config_matches(void)
         reg_read(REG_CONFIG, &cfg, 1) != ESP_OK) {
         return false;
     }
-    return ie == INT_ENABLE_TH_ONLY && th == s_th_code && (cfg & (uint8_t)~CONFIG_SOFT_RESET) == CONFIG_VALUE;
+    return ie == s_want_ie && th == s_th_code && (cfg & (uint8_t)~CONFIG_SOFT_RESET) == s_want_cfg;
 }
 
 /* shifter open */
@@ -138,8 +187,8 @@ static esp_err_t configure(void)
 {
     esp_err_t err;
     if ((err = reg_write(REG_TH, s_th_code)) != ESP_OK) return err;
-    if ((err = reg_write(REG_INT_ENABLE, INT_ENABLE_TH_ONLY)) != ESP_OK) return err;
-    if ((err = reg_write(REG_CONFIG, CONFIG_VALUE)) != ESP_OK) return err;
+    if ((err = reg_write(REG_INT_ENABLE, s_want_ie)) != ESP_OK) return err;
+    if ((err = reg_write(REG_CONFIG, s_want_cfg)) != ESP_OK) return err;
     if ((err = reg_write(REG_MEAS, MEAS_14BIT_BOTH | MEAS_TRIGGER)) != ESP_OK) return err;
     uint8_t status;
     reg_read(REG_INT_STATUS, &status, 1); /* a stale latch from before: released */
@@ -281,17 +330,17 @@ static void diag_sensor(uint8_t addr)
     uint8_t ie = 0, th = 0, cfg = 0, meas = 0, st = 0;
     const esp_err_t e1 = reg_read(REG_INT_ENABLE, &ie, 1), e2 = reg_read(REG_TH, &th, 1),
                     e3 = reg_read(REG_CONFIG, &cfg, 1), e4 = reg_read(REG_MEAS, &meas, 1);
-    const bool regs_ok = e1 == ESP_OK && e2 == ESP_OK && e3 == ESP_OK && e4 == ESP_OK && ie == INT_ENABLE_TH_ONLY &&
-                         th == s_th_code && (cfg & (uint8_t)~CONFIG_SOFT_RESET) == CONFIG_VALUE;
+    const bool regs_ok = e1 == ESP_OK && e2 == ESP_OK && e3 == ESP_OK && e4 == ESP_OK && ie == s_want_ie &&
+                         th == s_th_code && (cfg & (uint8_t)~CONFIG_SOFT_RESET) == s_want_cfg;
     ESP_LOGI(TAG, "DIAG 6/6 sensor at 0x%02X, registers read back: 0x07 = 0x%02X (want 0x%02X), 0x0B = 0x%02X"
                   " (want 0x%02X), 0x0E = 0x%02X (want 0x%02X), 0x0F = 0x%02X (want 0x%02X while measuring)", addr, ie,
-             INT_ENABLE_TH_ONLY, th, s_th_code, cfg, CONFIG_VALUE, meas, MEAS_14BIT_BOTH | MEAS_TRIGGER);
+             s_want_ie, th, s_th_code, cfg, s_want_cfg, meas, MEAS_14BIT_BOTH | MEAS_TRIGGER);
     if (!regs_ok) {
         ESP_LOGE(TAG, "DIAG 6/6 FAIL: the registers do not hold what was written (reads: %s %s %s %s):"
                       " writes or reads are being damaged on the way", esp_err_to_name(e1), esp_err_to_name(e2),
                  esp_err_to_name(e3), esp_err_to_name(e4));
     }
-    if (s_int_pin == SIOT_PIN_NONE) return;
+    if (s_int_pin == SIOT_PIN_NONE || s_drdy) return; /* below: the active-low idle level */
 
     /* The interrupt wire: now driven by the sensor, idle = HIGH at the sensor's
      * own supply. Read the status first so that no latched interrupt holds it low. */
@@ -330,11 +379,15 @@ esp_err_t hdc2080_init(void)
     s_int_pin = bd->sensor_int;
 
     if (s_en_pin != SIOT_PIN_NONE) {
-        const gpio_config_t en = {.pin_bit_mask = 1ULL << s_en_pin, .mode = GPIO_MODE_OUTPUT};
+        /* input too with the DTR check: its log reads the pin back */
+        const gpio_config_t en = {.pin_bit_mask = 1ULL << s_en_pin,
+                                  .mode = s_drdy ? GPIO_MODE_INPUT_OUTPUT : GPIO_MODE_OUTPUT};
         gpio_config(&en);
         gpio_set_level((gpio_num_t)s_en_pin, 0);
     }
-    if (s_int_pin != SIOT_PIN_NONE) {
+    if (s_drdy) {
+        int_pin_sample(&s_dtr.level_closed, &s_dtr.mv_closed); /* as it was asleep: the shifter still closed */
+    } else if (s_int_pin != SIOT_PIN_NONE) {
         /* Active low, push-pull at the sensor; the pull-up keeps the line idle
          * while the sensor's pin is still floating (before it is configured). */
         const gpio_config_t in = {.pin_bit_mask = 1ULL << s_int_pin, .mode = GPIO_MODE_INPUT,
@@ -360,6 +413,7 @@ esp_err_t hdc2080_init(void)
     diag_bus(bd);
 #else
     const int took_ms = shifter_open_wait();
+    s_open_ms = took_ms;
     if (took_ms > SHIFTER_POLL_MS) {
         ESP_LOGW(TAG, "the sensor answered only %d ms after the level-shifter enable (GPIO %d)", took_ms, s_en_pin);
     }
@@ -374,10 +428,22 @@ esp_err_t hdc2080_init(void)
                  bd->i2c_scl, s_en_pin);
         return ESP_OK; /* present but not answering: every read fails, the rules raise the fault */
     }
+    s_dtr.found = true;
+    s_addr = addr;
+    if (s_drdy) { /* before anything reads the data or the status: both release the pin */
+        int_pin_sample(&s_dtr.level_open, &s_dtr.mv_open);
+        s_dtr.status_ok = reg_read(REG_INT_STATUS, &s_dtr.status, 1) == ESP_OK;
+    }
     /* A battery unit waking from deep sleep finds the sensor as it left it,
      * still measuring: leave it alone (a reconfiguration would also drop a
      * latched interrupt before anyone read it). Anything else: configure. */
-    if (config_matches()) {
+    s_dtr.config_kept = config_matches();
+    if (s_drdy) {
+        err = s_dtr.config_kept ? ESP_OK : configure();
+        ESP_LOGI(TAG, "HDC2080 at 0x%02X: data-ready every 10 s, pin active HIGH (0x07 = 0x%02X, 0x0E = 0x%02X): %s", addr,
+                 s_want_ie, s_want_cfg, s_dtr.config_kept ? "configuration kept" : esp_err_to_name(err));
+        s_dtr.config_ok = err == ESP_OK && config_matches();
+    } else if (s_dtr.config_kept) {
         ESP_LOGI(TAG, "HDC2080 at 0x%02X: configuration kept (1 Hz, TH only, threshold code %u)", addr, s_th_code);
     } else {
         err = configure();
@@ -391,6 +457,160 @@ esp_err_t hdc2080_init(void)
 #endif
     return ESP_OK; /* the shifter stays open */
 }
+
+void hdc2080_use_drdy_wake(void)
+{
+    s_drdy = true;
+    s_want_ie = INT_ENABLE_DRDY;
+    s_want_cfg = CONFIG_DRDY;
+}
+
+void hdc2080_dtr_get(siot_sensor_dtr_t *out) { *out = s_dtr; }
+
+esp_err_t hdc2080_dtr_release(uint8_t *status, int *level, int *mv)
+{
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    *status = 0;
+    for (int i = 0; s_found && i < 3; i++) {
+        err = reg_read(REG_INT_STATUS, status, 1);
+        if (err == ESP_OK) break;
+        ESP_LOGE(TAG, "register 0x04, try %d of 3: %s", i + 1, esp_err_to_name(err));
+        i2c_master_bus_reset(s_bus);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    int_pin_sample(level, mv);
+    return err;
+}
+
+/* Steady HIGH for a multimeter: the pin enabled, ACTIVE LOW, with no interrupt
+ * source — its idle level is then the sensor's supply. off = the DRDY setup back. */
+esp_err_t hdc2080_dtr_hold_high(bool on)
+{
+    if (!s_found) return ESP_ERR_NOT_FOUND;
+    if (!on) return configure();
+    const uint8_t want = CONFIG_DRDY & (uint8_t)~0x02; /* INT_POL = 0 */
+    uint8_t ie = 0xFF, cfg = 0xFF, st;
+    esp_err_t err;
+    if ((err = reg_write(REG_INT_ENABLE, 0x00)) != ESP_OK) return err;
+    if ((err = reg_write(REG_CONFIG, want)) != ESP_OK) return err;
+    if ((err = reg_read(REG_INT_STATUS, &st, 1)) != ESP_OK) return err;
+    if ((err = reg_read(REG_INT_ENABLE, &ie, 1)) != ESP_OK) return err;
+    if ((err = reg_read(REG_CONFIG, &cfg, 1)) != ESP_OK) return err;
+    return ie == 0x00 && cfg == want ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
+/* ---- when does the sensor stop answering, and what brings it back? ----------
+ * The address alone is probed: no register is read, the pin stays as it is. */
+static volatile bool s_trace_run, s_trace_stop;
+static volatile int  s_trace_last_ok_ms = -1, s_trace_silent_ms = -1;
+
+static int up_ms(void) { return (int)(esp_timer_get_time() / 1000); }
+
+static bool answers(void) { return i2c_master_probe(s_bus, s_addr, XFER_TIMEOUT_MS) == ESP_OK; }
+
+static void log_lines(const char *when)
+{
+    const siot_board_def_t *bd = siot_board_def();
+    ESP_LOGW(TAG, "%s: SDA (GPIO %d) reads %d, SCL (GPIO %d) reads %d, shifter enable (GPIO %d) reads %d (all must be 1)",
+             when, bd->i2c_sda, gpio_get_level((gpio_num_t)bd->i2c_sda), bd->i2c_scl,
+             gpio_get_level((gpio_num_t)bd->i2c_scl), s_en_pin,
+             s_en_pin == SIOT_PIN_NONE ? -1 : gpio_get_level((gpio_num_t)s_en_pin));
+}
+
+static void trace_task(void *arg)
+{
+    (void)arg;
+    int fails = 0;
+    while (!s_trace_stop) {
+        if (answers()) {
+            s_trace_last_ok_ms = up_ms();
+            if (s_trace_silent_ms >= 0) {
+                ESP_LOGW(TAG, "TRACE: the sensor answers AGAIN at %d ms", up_ms());
+                s_trace_silent_ms = -1;
+            }
+            fails = 0;
+        } else if (++fails == 3 && s_trace_silent_ms < 0) {
+            s_trace_silent_ms = up_ms();
+            ESP_LOGE(TAG, "TRACE: the sensor STOPPED ANSWERING; last answer at %d ms, now %d ms", s_trace_last_ok_ms,
+                     s_trace_silent_ms);
+            log_lines("TRACE");
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    s_trace_run = false;
+    vTaskDelete(NULL);
+}
+
+void hdc2080_dtr_trace_start(void)
+{
+    if (!s_found || s_trace_run) return;
+    s_trace_stop = false;
+    s_trace_run = xTaskCreate(trace_task, "hdc_trace", 4096, NULL, 4, NULL) == pdPASS;
+}
+
+/* One attempt: true = the sensor answers now, and the log says what state it is in. */
+static bool recovered(const char *what)
+{
+    vTaskDelay(pdMS_TO_TICKS(200));
+    const bool ok = answers();
+    if (!ok) {
+        ESP_LOGE(TAG, "RECOVERY %s: still silent", what);
+    } else {
+        ESP_LOGW(TAG, "RECOVERY %s: the sensor ANSWERS, its configuration is %s", what,
+                 config_matches() ? "kept (it never lost power)" : "LOST (it lost power and started again)");
+    }
+    return ok;
+}
+
+static void int_pin_pull(bool up)
+{
+    const gpio_config_t in = {.pin_bit_mask = 1ULL << s_int_pin, .mode = GPIO_MODE_INPUT,
+                              .pull_up_en = up ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE};
+    gpio_config(&in);
+}
+
+void hdc2080_dtr_trace_report(void)
+{
+    s_trace_stop = true;
+    while (s_trace_run) vTaskDelay(pdMS_TO_TICKS(10));
+    if (!s_found) return; /* already said at start */
+    ESP_LOGW(TAG, "TRACE: first answer %d ms after the shifter enable; last answer at %d ms since boot", s_open_ms,
+             s_trace_last_ok_ms);
+    if (answers()) {
+        ESP_LOGW(TAG, "TRACE: the sensor answers now");
+        return;
+    }
+    ESP_LOGE(TAG, "TRACE: the sensor is SILENT now (%d ms). Trying to bring it back, one thing at a time:", up_ms());
+    log_lines("TRACE");
+    i2c_master_bus_reset(s_bus);
+    if (recovered("1/4 (I2C bus reset)")) return;
+    if (s_int_pin != SIOT_PIN_NONE) {
+        int_pin_pull(false);
+        if (recovered("2/4 (GPIO 4 released, no pull-down)")) {
+            ESP_LOGE(TAG, "LIKELY CAUSE: the firmware's pull-down on the signal wire silences the sensor");
+            return;
+        }
+        int_pin_pull(true);
+        if (recovered("3/4 (GPIO 4 with the pull-up the firmware had before)")) {
+            ESP_LOGE(TAG, "LIKELY CAUSE: the sensor is fed through GPIO 4: its own 1.8 V supply (VDD) is missing or weak");
+            return;
+        }
+    }
+    int level, mv;
+    int_pin_sample(&level, &mv); /* the pull-down back */
+    shifter_set(0);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    const int took = shifter_open_wait();
+    if (recovered("4/4 (level shifter off and on)")) {
+        ESP_LOGE(TAG, "LIKELY CAUSE: the level shifter or its enable (GPIO 38); it answered %d ms after the enable", took);
+        return;
+    }
+    ESP_LOGE(TAG, "LIKELY CAUSE: nothing in the firmware brings it back: the sensor's 1.8 V supply (VDD) or its soldering");
+}
+
+void hdc2080_dtr_sample(int *level, int *mv) { int_pin_sample(level, mv); }
+
+bool hdc2080_dtr_config_ok(void) { return s_found && config_matches(); }
 
 bool hdc2080_present(void) { return s_present; }
 
