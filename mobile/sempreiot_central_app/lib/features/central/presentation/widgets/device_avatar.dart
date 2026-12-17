@@ -64,6 +64,24 @@ String _deviceStateLabel(TopologyNode node) => node.online
 /// One widget for the Rede map and the Dispositivos screen, so a device
 /// looks the same everywhere. A unit whose product has a 3D model is drawn
 /// as that model on Dispositivos and Dispositivo ([DeviceModelAvatar]).
+/// An alarm that is NOT real, drawn on a device as Rede draws a real one:
+/// "Fluxo 3D" shows what a rule would do when a device is tapped
+/// (`rule_machine.dart`, the only place that may use it, always under the
+/// word "Simulação"). Whoever shows it keeps its time.
+class DeviceAlarmSimulation {
+  const DeviceAlarmSimulation(
+      {required this.seconds, required this.sounding, required this.led});
+
+  /// Into the alarm.
+  final double seconds;
+
+  /// Its sounder rings.
+  final bool sounding;
+
+  /// What its LED would show now, from the LED language; null = dark.
+  final LedColor? led;
+}
+
 class DeviceAvatar extends StatelessWidget {
   const DeviceAvatar({
     super.key,
@@ -71,9 +89,11 @@ class DeviceAvatar extends StatelessWidget {
     this.isRoot = false,
     this.isCandidate = false,
     this.diameter = 46,
+    this.simulation,
   });
 
   final TopologyNode node;
+  final DeviceAlarmSimulation? simulation;
   final bool isRoot;
   final bool isCandidate;
   final double diameter;
@@ -150,15 +170,21 @@ class DeviceAvatar extends StatelessWidget {
         Positioned(
           top: -3 * k,
           left: (diameter - 10 * k) / 2,
-          child: DeviceLedDot(node: node, size: 10 * k),
+          child: _led(node, simulation, 10 * k),
         ),
-        if (node.alarmLatched) const DeviceAlarmBadge(),
+        if (node.alarmLatched || simulation != null) const DeviceAlarmBadge(),
         if (isRoot || isCandidate)
           DeviceRoleBadge(isRoot: isRoot, width: diameter),
       ],
     );
   }
 }
+
+Widget _led(
+        TopologyNode node, DeviceAlarmSimulation? simulation, double size) =>
+    simulation == null
+        ? DeviceLedDot(node: node, size: size)
+        : LedLens(color: simulation.led, size: size);
 
 /// ALARME at the bottom left of a unit's avatar (the bottom right is the
 /// firmware's on the Rede map).
@@ -260,7 +286,11 @@ class DeviceModelAvatar extends StatefulWidget {
     this.typeIcon = true,
     this.spec,
     this.placeholder,
+    this.simulation,
   });
+
+  /// Draw this alarm, which is not real, over what [node] says.
+  final DeviceAlarmSimulation? simulation;
 
   final TopologyNode node;
 
@@ -339,6 +369,7 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
   void _syncTicker() {
     final s = _sprites;
     final alarmFx = s != null &&
+        widget.simulation == null &&
         ((widget.node.alarmLatched && s.hasAlarmLights) ||
             (_sounding(widget.node) && s.spec.alarmSound));
     final run = s != null && ((widget.spin && !_reduceMotion) || alarmFx);
@@ -381,6 +412,7 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
             isRoot: widget.isRoot,
             isCandidate: widget.isCandidate,
             diameter: widget.size,
+            simulation: widget.simulation,
           );
       // No model for this product: the circle is its picture. A model on
       // its way: the circle a little quieter, with a thin ring turning on
@@ -442,7 +474,12 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
     final dst = Rect.fromCenter(
         center: Offset(size / 2, size / 2), width: box, height: box);
     final led = pose.led;
-    final alarm = node.alarmLatched ? (_reduceMotion ? 0.06 : t) : null;
+    final simulation = widget.simulation;
+    final alarm = simulation != null
+        ? simulation.seconds
+        : node.alarmLatched
+            ? (_reduceMotion ? 0.06 : t)
+            : null;
 
     return SizedBox(
       width: size,
@@ -462,7 +499,8 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
                 online: node.online,
                 isDark: context.isDark,
                 alarm: alarm,
-                sound: sprites.spec.alarmSound && _sounding(node),
+                sound: sprites.spec.alarmSound &&
+                    (simulation?.sounding ?? _sounding(node)),
               ),
             ),
           ),
@@ -477,7 +515,7 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
                 led == null ? -3 * k : dst.top + led.at.dy * dst.height - 5 * k,
             child: Opacity(
               opacity: led == null || led.visible ? 1 : deviceLedAwayOpacity,
-              child: DeviceLedDot(node: node, size: 10 * k),
+              child: _led(node, simulation, 10 * k),
             ),
           ),
           if (!widget.typeIcon)
@@ -508,7 +546,7 @@ class _DeviceModelAvatarState extends State<DeviceModelAvatar>
               height: 20 * k,
               child: const DeviceAcBadge(),
             ),
-          if (node.alarmLatched) const DeviceAlarmBadge(),
+          if (node.alarmLatched || simulation != null) const DeviceAlarmBadge(),
           if (widget.isRoot || widget.isCandidate)
             DeviceRoleBadge(isRoot: widget.isRoot, width: size),
           if (widget.interactive && !node.alarmLatched)

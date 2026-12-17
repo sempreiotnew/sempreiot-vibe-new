@@ -15,6 +15,7 @@ import '../../domain/rules/cause_rules.dart';
 import '../../domain/safr/safr_v2_payloads.dart';
 import 'rule_editor.dart';
 import 'rule_flow.dart';
+import 'rule_machine.dart';
 import 'rule_views.dart';
 import 'rule_widgets.dart';
 import 'table_send_sheet.dart';
@@ -23,10 +24,17 @@ import 'table_send_sheet.dart';
 enum RulesView {
   frases('Frases'),
   mapa('Mapa'),
-  fluxo('Fluxo de Regras');
+  fluxo('Fluxo de Regras'),
+
+  /// The same rules as 3D machines, on trial beside [fluxo] (2026-12-16).
+  fluxo3d('Fluxo 3D');
 
   const RulesView(this.label);
   final String label;
+
+  /// A canvas: it takes the whole tab, and a rule tapped on it opens in
+  /// Frases with the way back to it.
+  bool get isCanvas => this == fluxo || this == fluxo3d;
 }
 
 /// Where a rule on show was opened from, when that was the canvas: "Back"
@@ -93,6 +101,9 @@ class _RulesTabState extends ConsumerState<RulesTab>
   /// Frases, and Back leaves the screen as always.
   _FlowOrigin? _origin;
 
+  /// Which of the two canvases that was.
+  RulesView _canvas = RulesView.fluxo;
+
   static const _what = 'as regras';
 
   Map<int, SafrRule> get _drafts => ref.read(ruleDraftsProvider);
@@ -123,8 +134,10 @@ class _RulesTabState extends ConsumerState<RulesTab>
   /// A rule tapped on "Fluxo de Regras" opens where rules are edited:
   /// Frases, with it picked. Back returns to that canvas.
   void _openFromFlow(int id, {_FlowOrigin origin = _FlowOrigin.tab}) {
+    final from = _view;
     _pick(id);
     setState(() {
+      if (from.isCanvas) _canvas = from;
       _view = RulesView.frases;
       _origin = origin;
     });
@@ -135,7 +148,7 @@ class _RulesTabState extends ConsumerState<RulesTab>
   void _backToFlow() {
     final origin = _origin;
     setState(() {
-      _view = RulesView.fluxo;
+      _view = _canvas;
       _editing = false;
       _origin = null;
     });
@@ -153,7 +166,10 @@ class _RulesTabState extends ConsumerState<RulesTab>
   /// as the route's result and opens here.
   Future<void> _openFlowFullScreen() async {
     final id = await Navigator.of(context).push<int>(
-      MaterialPageRoute(builder: (_) => const RuleFlowFullScreen()),
+      MaterialPageRoute(
+        builder: (_) =>
+            RuleFlowFullScreen(machines: _view == RulesView.fluxo3d),
+      ),
     );
     if (id != null && mounted) {
       _openFromFlow(id, origin: _FlowOrigin.fullScreen);
@@ -462,6 +478,21 @@ class _RulesTabState extends ConsumerState<RulesTab>
           maxHeight: math.max(MediaQuery.sizeOf(context).height * 0.7,
               MediaQuery.sizeOf(context).height - 340),
         ),
+      RulesView.fluxo3d => RuleMachineCanvas(
+          rows: rows,
+          nodes: nodes,
+          units: units,
+          zones: zones,
+          onPick: _openFromFlow,
+          onFullScreen: _openFlowFullScreen,
+          paused: ref.watch(ruleFlowPausedProvider),
+          onPaused: (v) => ref.read(ruleFlowPausedProvider.notifier).state = v,
+          live: ref.watch(ruleLiveProvider),
+          linkDown: ref.watch(configLinkDownProvider) != null,
+          onTouch: _canvasTouch,
+          maxHeight: math.max(MediaQuery.sizeOf(context).height * 0.7,
+              MediaQuery.sizeOf(context).height - 300),
+        ),
     };
 
     final active = rows.where((r) => r.rule.enabled).length;
@@ -586,9 +617,9 @@ class _RulesTabState extends ConsumerState<RulesTab>
           );
 
     final layout = LayoutBuilder(builder: (context, c) {
-      // "Fluxo de Regras" has the whole tab, at any width: the canvas and
+      // A canvas has the whole tab, at any width: the canvas and
       // the switch, nothing else (2026-12-16).
-      if (_view == RulesView.fluxo) {
+      if (_view.isCanvas) {
         return SingleChildScrollView(
           physics: ref.watch(ruleCanvasTouchProvider)
               ? const NeverScrollableScrollPhysics()
@@ -668,7 +699,7 @@ class _RulesTabState extends ConsumerState<RulesTab>
   }
 }
 
-/// Frases · Mapa · Fluxo de Regras.
+/// Frases · Mapa · Fluxo de Regras · Fluxo 3D.
 class _ViewSwitch extends StatelessWidget {
   const _ViewSwitch({required this.view, required this.onChanged});
 
@@ -706,7 +737,10 @@ class _ViewSwitch extends StatelessWidget {
                     child: Container(
                       constraints: const BoxConstraints(minHeight: 40),
                       alignment: Alignment.center,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      // Four of them: closer together on a phone.
+                      padding: EdgeInsets.symmetric(
+                          horizontal:
+                              MediaQuery.sizeOf(context).width < 480 ? 9 : 16),
                       child: Text(
                         v.label,
                         style: TextStyle(
@@ -732,29 +766,50 @@ class _ViewSwitch extends StatelessWidget {
 /// same live rows as the tab. Its button leaves; a tap on a rule leaves
 /// with that rule, which the tab opens.
 class RuleFlowFullScreen extends ConsumerWidget {
-  const RuleFlowFullScreen({super.key});
+  const RuleFlowFullScreen({super.key, this.machines = false});
+
+  /// "Fluxo 3D" instead of "Fluxo de Regras".
+  final bool machines;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return Scaffold(
       backgroundColor: context.bgColor,
       body: SafeArea(
-        child: RuleFlowCanvas(
-          fullScreen: true,
-          rows: ref.watch(ruleRowsProvider),
-          nodes: ref.watch(ruleNodesProvider),
-          units: ref.watch(ruleUnitsProvider),
-          zones: ref.watch(labelIndexProvider).of(SafrLabelKind.zone),
-          onPick: (id) => Navigator.of(context).pop(id),
-          onFullScreen: () => Navigator.of(context).pop(),
-          tree: ref.watch(ruleFlowTreeProvider),
-          onTree: (v) => ref.read(ruleFlowTreeProvider.notifier).state = v,
-          paused: ref.watch(ruleFlowPausedProvider),
-          onPaused: (v) => ref.read(ruleFlowPausedProvider.notifier).state = v,
-          live: ref.watch(ruleLiveProvider),
-          linkDown: ref.watch(configLinkDownProvider) != null,
-        ),
+        child: machines
+            ? _machines(context, ref)
+            : RuleFlowCanvas(
+                fullScreen: true,
+                rows: ref.watch(ruleRowsProvider),
+                nodes: ref.watch(ruleNodesProvider),
+                units: ref.watch(ruleUnitsProvider),
+                zones: ref.watch(labelIndexProvider).of(SafrLabelKind.zone),
+                onPick: (id) => Navigator.of(context).pop(id),
+                onFullScreen: () => Navigator.of(context).pop(),
+                tree: ref.watch(ruleFlowTreeProvider),
+                onTree: (v) =>
+                    ref.read(ruleFlowTreeProvider.notifier).state = v,
+                paused: ref.watch(ruleFlowPausedProvider),
+                onPaused: (v) =>
+                    ref.read(ruleFlowPausedProvider.notifier).state = v,
+                live: ref.watch(ruleLiveProvider),
+                linkDown: ref.watch(configLinkDownProvider) != null,
+              ),
       ),
     );
   }
+
+  Widget _machines(BuildContext context, WidgetRef ref) => RuleMachineCanvas(
+        fullScreen: true,
+        rows: ref.watch(ruleRowsProvider),
+        nodes: ref.watch(ruleNodesProvider),
+        units: ref.watch(ruleUnitsProvider),
+        zones: ref.watch(labelIndexProvider).of(SafrLabelKind.zone),
+        onPick: (id) => Navigator.of(context).pop(id),
+        onFullScreen: () => Navigator.of(context).pop(),
+        paused: ref.watch(ruleFlowPausedProvider),
+        onPaused: (v) => ref.read(ruleFlowPausedProvider.notifier).state = v,
+        live: ref.watch(ruleLiveProvider),
+        linkDown: ref.watch(configLinkDownProvider) != null,
+      );
 }

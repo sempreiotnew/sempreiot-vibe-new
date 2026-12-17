@@ -33,9 +33,15 @@ import 'package:sempreiot_central_app/features/central/presentation/screens/syst
 import 'package:sempreiot_central_app/features/central/presentation/screens/system_config_screen.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/actions_tab.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/editor_gate.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/network_3d/device_model_sprites.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_editor.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_flow.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_flow_motion.dart';
+import 'package:sempreiot_central_app/features/central/domain/led/led_language.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/device_avatar.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_machine_layout.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_machine_painter.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_machine.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_views.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_widgets.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rules_tab.dart';
@@ -57,7 +63,7 @@ void main() {
 
   const detector = SafrCaps.smoke | SafrCaps.temperature | SafrCaps.humidity;
   TopologyNode node(int n, String name,
-          {required int caps,
+          {required int? caps,
           int zone = 0,
           int product = 0x02FF,
           int? sounder,
@@ -184,6 +190,7 @@ void main() {
     int? ruleId,
     Widget? home,
     RuleLiveView? live,
+    bool dark = false,
   }) async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
@@ -221,6 +228,7 @@ void main() {
           configEditorRoleProvider.overrideWith((ref) => EditorRole.admin),
         ],
         child: MaterialApp(
+          theme: dark ? ThemeData.dark() : null,
           home: home ??
               SystemConfigScreen(initialTab: tab, initialRuleId: ruleId),
         ),
@@ -698,6 +706,19 @@ void main() {
       await (FontLoader('Roboto')
             ..addFont(Future.value(ByteData.view(bytes.buffer))))
           .load();
+      final icons = File('${f.parent.path}/MaterialIcons-Regular.otf');
+      if (icons.existsSync()) {
+        final bytes = await icons.readAsBytes();
+        await (FontLoader('MaterialIcons')
+              ..addFont(Future.value(ByteData.view(bytes.buffer))))
+            .load();
+      }
+      // The 3D models, as the app has them once loaded.
+      rootBundle.clear();
+      DeviceModelSprites.resetCache();
+      for (final code in [0x0201, 0x0202, 0x0301]) {
+        await DeviceModelSprites.load(deviceModelFor(code, isLeaf: false)!);
+      }
     });
   }
 
@@ -984,6 +1005,528 @@ void main() {
     expect(find.text('Enviado'), findsNothing);
     expect(find.text('Sem envio'), findsNothing);
   });
+
+  // ── Fluxo 3D ──
+
+  Future<void> openMachines(WidgetTester tester) async {
+    await press(tester, find.byKey(RulesTab.viewKey(RulesView.fluxo3d)));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  RuleMachineCanvasState machines(WidgetTester tester) =>
+      tester.state<RuleMachineCanvasState>(find.byType(RuleMachineCanvas).last);
+
+  // "Evacuação geral" over every zone, and a mixed Zona A with a call point
+  // and more devices than a tray draws.
+  List<TopologyNode> crowded() => [
+        ...quiet(),
+        node(21, 'Detector — copa', caps: detector, zone: 1),
+        node(22, 'Detector — escada', caps: detector, zone: 1),
+        node(23, 'Detector — arquivo', caps: detector, zone: 1),
+        node(24, 'Botoeira — saída', caps: null, zone: 1, product: 0x0202),
+        node(25, 'Detector — sala 11', caps: detector, zone: 2),
+        node(26, 'Detector — sala 12', caps: detector, zone: 2),
+      ];
+  final everywhere = SafrRule(
+    id: 7,
+    causeEvent: SafrRuleCause.fire,
+    cause: const SafrSelector.everywhere(),
+    actionId: safrActionAlertId,
+    effects: const [SafrSelector.zone(1), SafrSelector.zone(2)],
+  );
+  RuleTable crowdedRules() => RuleTable(rev: 4, rules: [...rules, everywhere]);
+
+  testWidgets(
+      'Fluxo 3D: every rule in sight plays, over and over, and sends '
+      'nothing', (tester) async {
+    await pump(tester, const Size(1280, 2600), nodes: quiet());
+    await openMachines(tester);
+    expect(text(tester, RuleFlowStatus.keyTag), 'DEMONSTRAÇÃO');
+    expect(find.text('Ver acontecer'), findsNothing);
+    await play(tester, 4);
+    // Rule 2 has no detector, 3 is off, 6 names what is gone.
+    expect(machines(tester).showing, {1, 4, 5});
+    final turn = machines(tester).clockOf(1).turn;
+    await play(tester, 14);
+    expect(machines(tester).showing, {1, 4, 5});
+    expect(machines(tester).clockOf(1).turn, greaterThan(turn));
+
+    await tester.tap(find.byKey(RuleFlowStatus.keyButton));
+    await play(tester, 3);
+    expect(machines(tester).showing, isEmpty);
+    for (final r in rules) {
+      expect(machines(tester).clockOf(r.id).age, lessThan(0));
+    }
+    await tester.tap(find.byKey(RuleFlowStatus.keyButton));
+    await play(tester, 4);
+    expect(machines(tester).showing, {1, 4, 5});
+    expect([...link.rules, ...link.actions, ...link.identified], isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Fluxo 3D: a rule out of sight does not move', (tester) async {
+    await pump(tester, const Size(1280, 800), nodes: quiet());
+    await openMachines(tester);
+    await play(tester, 4);
+    expect(machines(tester).showing, {1});
+    expect(machines(tester).clockOf(5).age, lessThan(0));
+  });
+
+  testWidgets(
+      'Fluxo 3D: on a slow device fewer play together, and all '
+      'get their turn', (tester) async {
+    await pump(tester, const Size(1280, 2600), nodes: quiet());
+    await openMachines(tester);
+    await play(tester, 4);
+    List<ui.FrameTiming> frames(int ms) => [
+          for (var i = 0; i < 60; i++)
+            ui.FrameTiming(
+              vsyncStart: 0,
+              buildStart: 0,
+              buildFinish: 2000,
+              rasterStart: 2000,
+              rasterFinish: 2000 + ms * 1000,
+              rasterFinishWallTime: 2000 + ms * 1000,
+            ),
+        ];
+    machines(tester).watchFrames(frames(5));
+    expect(machines(tester).showing, hasLength(3));
+    // Fewer steps a second first, then fewer rules.
+    machines(tester).watchFrames(frames(40));
+    expect(machines(tester).showing, hasLength(3));
+    machines(tester).watchFrames(frames(40));
+    expect(machines(tester).showing, hasLength(1));
+    final seen = <int>{};
+    for (var i = 0; i < 45; i++) {
+      await play(tester, 1);
+      expect(machines(tester).showing.length, lessThan(2));
+      seen.addAll(machines(tester).showing);
+    }
+    expect(seen, {1, 4, 5});
+  });
+
+  testWidgets('Fluxo 3D: still for who asked for less movement',
+      (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await pump(tester, const Size(1280, 800), nodes: quiet());
+    await openMachines(tester);
+    await play(tester, 3);
+    expect(machines(tester).showing, isEmpty);
+    expect(find.byKey(RuleFlowStatus.keyButton), findsNothing);
+  });
+
+  // ── Fluxo 3D: a tapped device ──
+
+  Finder cell(Key key) =>
+      find.descendant(of: find.byKey(key), matching: find.byType(InkWell));
+  Future<void> tapDevice(WidgetTester tester, Key key) async {
+    tester.widget<InkWell>(cell(key)).onTap!();
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  /// The alarm drawn on a device that is not real; null = its own picture.
+  DeviceAlarmSimulation? simulated(WidgetTester tester, Key key) => tester
+      .widget<DeviceModelAvatar>(find.descendant(
+          of: find.byKey(key), matching: find.byType(DeviceModelAvatar)))
+      .simulation;
+
+  testWidgets(
+      'Fluxo 3D: a tapped device plays the rule it was tapped in, once, '
+      'in alarm', (tester) async {
+    await pump(tester, const Size(1280, 2600), nodes: quiet());
+    await openMachines(tester);
+    await play(tester, 3);
+    final detectorKey = RuleMachineCanvas.causeKey(1, mac(1));
+    final sirenKey = RuleMachineCanvas.outputKey(1, mac(4));
+    expect(simulated(tester, sirenKey), isNull);
+
+    await tapDevice(tester, detectorKey);
+    final m = machines(tester);
+    expect(m.hero, mac(1));
+    expect(m.showing, isEmpty);
+    expect(text(tester, RuleFlowStatus.keyText), startsWith('Simulação: '));
+    expect(text(tester, RuleFlowStatus.keyTag), 'DEMONSTRAÇÃO');
+    await play(tester, 2);
+    // A mains unit in alarm: the slow red blink, never a sound.
+    final leds = <LedColor?>{};
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      final s = simulated(tester, detectorKey)!;
+      expect(s.sounding, isFalse);
+      leds.add(s.led);
+    }
+    expect(leds, {LedColor.red, null});
+    expect(simulated(tester, sirenKey), isNull, reason: 'not reached yet');
+    await play(tester, 4);
+    expect(simulated(tester, sirenKey)!.sounding, isTrue);
+    expect(find.text('Simulação'), findsWidgets);
+    // The others neither move nor look in alarm.
+    expect(m.clockOf(5).age, lessThan(0));
+
+    // Once; then every rule goes on, with nothing left of the alarm.
+    await play(tester, 8);
+    expect(m.hero, isNull);
+    expect(simulated(tester, sirenKey), isNull);
+    expect(simulated(tester, detectorKey), isNull);
+    expect(find.text('Simulação'), findsNothing);
+    await play(tester, 3);
+    expect(m.showing, {1, 4, 5});
+    expect([...link.rules, ...link.actions, ...link.identified], isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Fluxo 3D: only the rule tapped in, never the others',
+      (tester) async {
+    // Detector 1 triggers rule 1 (Zona A) and rule 7 (anywhere).
+    await pump(tester, const Size(1280, 3800),
+        nodes: crowded(), rulesHeld: crowdedRules());
+    await openMachines(tester);
+    await tapDevice(tester, RuleMachineCanvas.causeKey(7, mac(1)));
+    for (var i = 0; i < 100; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(machines(tester).clockOf(7).age, greaterThanOrEqualTo(0));
+      for (final r in rules) {
+        expect(machines(tester).clockOf(r.id).age, lessThan(0));
+      }
+      expect(simulated(tester, RuleMachineCanvas.causeKey(1, mac(1))), isNull);
+    }
+    expect(text(tester, RuleFlowStatus.keyText), contains('dispara a regra 7'));
+
+    // The same device in the other rule: that one instead, from its start.
+    await tapDevice(tester, RuleMachineCanvas.causeKey(1, mac(1)));
+    await play(tester, 2);
+    expect(machines(tester).clockOf(1).age, greaterThan(1));
+    expect(machines(tester).clockOf(7).age, lessThan(0));
+    expect(simulated(tester, RuleMachineCanvas.causeKey(7, mac(1))), isNull);
+
+    // In a rule that is off, nothing starts: said why.
+    await tester.tap(find.text('Parar'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tapDevice(tester, RuleMachineCanvas.causeKey(3, mac(2)));
+    expect(machines(tester).hero, isNull);
+    expect(find.textContaining('está desligada'), findsOneWidget);
+    await play(tester, 6);
+  });
+
+  testWidgets('Fluxo 3D: a tapped siren, "Parar", and while paused',
+      (tester) async {
+    await pump(tester, const Size(1280, 2600), nodes: quiet());
+    await openMachines(tester);
+    final sirenKey = RuleMachineCanvas.outputKey(1, mac(4));
+    await tapDevice(tester, sirenKey);
+    expect(text(tester, RuleFlowStatus.keyText), contains(' toca na regra 1'));
+    await play(tester, 8);
+    expect(simulated(tester, sirenKey)!.sounding, isTrue);
+    await tester.tap(find.text('Parar'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(machines(tester).hero, isNull);
+    expect(simulated(tester, sirenKey), isNull);
+
+    await tester.tap(find.text('Pausar'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tapDevice(tester, sirenKey);
+    await play(tester, 8);
+    expect(simulated(tester, sirenKey), isNotNull);
+    await play(tester, 9);
+    expect(machines(tester).hero, isNull);
+    expect(machines(tester).showing, isEmpty, reason: 'still paused');
+    expect(machines(tester).clockOf(1).age, lessThan(0));
+  });
+
+  testWidgets(
+      'Fluxo 3D: no simulation over what is real, offline or on a '
+      'battery LED', (tester) async {
+    // Rule 1 once more, with its detector on batteries and a siren offline.
+    final nodes = [
+      for (final n in quiet())
+        n.mac == mac(1)
+            ? TopologyNode(
+                mac: n.mac,
+                role: SafrNodeRole.leaf,
+                layer: 2,
+                parentMac: n.parentMac,
+                rssi: -60,
+                batteryPct: 90,
+                online: true,
+                lastSeenAt: DateTime.now().toUtc(),
+                alarmLatched: false,
+                name: n.name,
+                caps: n.caps,
+                zoneId: n.zoneId)
+            : n.mac == mac(5)
+                ? TopologyNode(
+                    mac: n.mac,
+                    role: n.role,
+                    layer: n.layer,
+                    parentMac: n.parentMac,
+                    rssi: -60,
+                    batteryPct: null,
+                    online: false,
+                    lastSeenAt: n.lastSeenAt,
+                    alarmLatched: false,
+                    name: n.name,
+                    caps: n.caps,
+                    productCode: n.productCode,
+                    zoneId: n.zoneId)
+                : n,
+    ];
+    await pump(tester, const Size(1280, 2600), nodes: nodes);
+    await openMachines(tester);
+    final detectorKey = RuleMachineCanvas.causeKey(1, mac(1));
+    await tapDevice(tester, detectorKey);
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(simulated(tester, detectorKey)?.led, isNull);
+    }
+    expect(simulated(tester, detectorKey), isNotNull);
+    await play(tester, 5);
+    expect(
+        simulated(tester, RuleMachineCanvas.outputKey(1, mac(4))), isNotNull);
+    expect(simulated(tester, RuleMachineCanvas.outputKey(1, mac(5))), isNull);
+  });
+
+  test('a simulated siren follows its action and its duration', () {
+    MachineSimulation sim(SafrSoundMode mode, double until) =>
+        MachineSimulation(
+            alarms: const {},
+            sirens: const {(0, 0)},
+            mode: mode,
+            causeUntil: 9,
+            soundUntil: until);
+    final evacuate = sim(SafrSoundMode.evacuate, MachineTime.end);
+    // Temporal-3: 0.5 on · 0.5 off, three times, then off to the 4th second.
+    expect([
+      for (var s = 0.25; s < 8; s += 0.5) evacuate.beats(s)
+    ], [
+      for (var k = 0; k < 2; k++) ...[
+        true, false, true, false, true, false, false, false, //
+      ],
+    ]);
+    expect(sim(SafrSoundMode.alert, 11).beats(3.7), isTrue);
+    expect(sim(SafrSoundMode.chirp, 11).rings, isFalse);
+    expect(sim(SafrSoundMode.silent, 11).sounds((0, 0), 8), isFalse);
+    expect(sim(SafrSoundMode.alert, 9.4).sounds((0, 0), 9.5), isFalse);
+    expect(evacuate.sounds((0, 1), 8), isFalse, reason: 'not heard');
+    // Held back, never jumping.
+    expect(MachineTime.heroAge(5), 5);
+    expect(MachineTime.heroAge(MachineTime.heroEnd),
+        closeTo(MachineTime.end, 1e-9));
+    var last = 0.0;
+    for (var s = 0.0; s <= MachineTime.heroEnd; s += 0.05) {
+      final age = MachineTime.heroAge(s);
+      expect(age, inInclusiveRange(last, last + 0.0501));
+      last = age;
+    }
+  });
+
+  testWidgets('Fluxo 3D: each rule says its own state', (tester) async {
+    await pump(tester, const Size(1280, 800), nodes: quiet());
+    await openMachines(tester);
+    String state(int id) => tester
+        .widget<Text>(find.descendant(
+            of: find.byKey(RuleMachineCanvas.stateKey(id)),
+            matching: find.byType(Text)))
+        .data!;
+    expect(state(1), 'Ligada');
+    expect(state(3), 'Desligada');
+    expect(state(6), 'Com falha');
+    expect(find.text('A zona da causa foi apagada.'), findsOneWidget);
+    expect(find.text('Nenhuma sirene'), findsOneWidget);
+    container(tester).read(ruleDraftsProvider.notifier).state = {
+      1: rules.first.copyWith(enabled: false),
+    };
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(state(1), 'Não enviada');
+  });
+
+  for (final s in sizes.entries) {
+    testWidgets('Fluxo 3D: several devices, zones and outputs — ${s.key}',
+        (tester) async {
+      await pump(tester, s.value, nodes: crowded(), rulesHeld: crowdedRules());
+      await openMachines(tester);
+      expect(tester.takeException(), isNull);
+      // Zona A: one of each product, the others behind "+2".
+      expect(
+          find.byKey(RuleMachineCanvas.causeKey(1, mac(24))), findsOneWidget);
+      final more = find.byKey(RuleMachineCanvas.moreKey(1, 'c1'));
+      expect(
+          find.descendant(of: more, matching: find.text('+2')), findsOneWidget);
+      expect(find.text('4 detectores e 1 botoeira'), findsWidgets);
+      // Anywhere: a tray per zone (three and "Sem zona"), two outputs.
+      for (final side in [1, 25, 2, 3]) {
+        expect(find.byKey(RuleMachineCanvas.causeKey(7, mac(side))),
+            findsOneWidget);
+      }
+      for (final out in [4, 6]) {
+        expect(find.byKey(RuleMachineCanvas.outputKey(7, mac(out))),
+            findsOneWidget);
+      }
+      // A search brings who it names out of "+N".
+      await tester.enterText(
+          find.byKey(RuleMachineCanvas.keySearch), 'arquivo');
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+          find.byKey(RuleMachineCanvas.causeKey(1, mac(23))), findsOneWidget);
+      await tester.enterText(find.byKey(RuleMachineCanvas.keySearch), '');
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // "+2": the devices of that tray, by name, and of no other.
+      await press(tester, more);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.takeException(), isNull);
+      Finder listed(String text) => find.descendant(
+          of: find.byType(BottomSheet), matching: find.text(text));
+      expect(listed('Zona A — Térreo'), findsOneWidget);
+      expect(listed('Regra 1 · 4 detectores e 1 botoeira'), findsOneWidget);
+      expect(listed('Detector — recepção'), findsOneWidget);
+      expect(
+          tester
+              .widget<ListView>(find.descendant(
+                  of: find.byType(BottomSheet),
+                  matching: find.byType(ListView)))
+              .semanticChildCount,
+          5);
+      expect(listed('Detector — sala 11'), findsNothing);
+      expect(
+          find.descendant(
+              of: find.byType(BottomSheet),
+              matching: find.textContaining('Sirene')),
+          findsNothing);
+      // One of them tapped: the list closes, it comes onto the tray and
+      // plays.
+      tester
+          .widget<InkWell>(find.ancestor(
+              of: listed('Detector — arquivo'), matching: find.byType(InkWell)))
+          .onTap!();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(machines(tester).hero, mac(23));
+      expect(
+          find.byKey(RuleMachineCanvas.causeKey(1, mac(23))), findsOneWidget);
+      await play(tester, 8);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Fluxo 3D: Back from a rule returns to it — ${s.key}',
+        (tester) async {
+      await pump(tester, s.value, nodes: quiet());
+      await openMachines(tester);
+      await press(tester, find.byKey(RuleMachineCanvas.ruleKey(2)));
+      expect(find.byType(RuleMachineCanvas), findsNothing);
+      expect(find.text('Voltar ao fluxo'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(RuleMachineCanvas), findsOneWidget);
+      expect(find.byType(RuleFlowCanvas), findsNothing);
+
+      // And from full screen, to full screen.
+      tester
+          .widget<IconButton>(find.byKey(RuleMachineCanvas.keyFullScreen))
+          .onPressed!();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+          find.descendant(
+              of: find.byType(RuleFlowFullScreen),
+              matching: find.byType(RuleMachineCanvas)),
+          findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Fluxo 3D ao vivo — ${s.key}', (tester) async {
+      if (pngDir != null) await realFont(tester);
+      final nodes = [
+        for (final n in crowded())
+          n.mac == mac(23)
+              ? node(23, n.name!,
+                  caps: detector, zone: 1, alarm: SafrEventCode.smokeAlarm)
+              : n.mac == mac(4)
+                  ? node(4, n.name!,
+                      caps: SafrCaps.sounder,
+                      zone: 1,
+                      product: 0x0201,
+                      sounder: 1,
+                      alarm: SafrEventCode.sounderOn)
+                  : n,
+      ];
+      await pump(tester, s.value,
+          nodes: nodes,
+          live: RuleLiveView(fire: true, ringing: true, rules: [
+            ran(1, SafrRuleEventWhat.fired,
+                causes: {mac(23)}, units: {mac(4), mac(5)}),
+          ]));
+      await openMachines(tester);
+      expect(text(tester, RuleFlowStatus.keyTag), 'AO VIVO');
+      // Who triggered it is never behind "+N".
+      expect(
+          find.byKey(RuleMachineCanvas.causeKey(1, mac(23))), findsOneWidget);
+      expect(find.text('Alarme'), findsOneWidget);
+      expect(find.text(' · Detector — arquivo'), findsOneWidget);
+      expect(find.text('Tocando'), findsOneWidget);
+      expect(find.text('Enviado'), findsOneWidget);
+      expect(find.text('Disparou'), findsOneWidget);
+      // Nothing is simulated over what is real.
+      expect(
+          tester
+              .widget<InkWell>(cell(RuleMachineCanvas.outputKey(1, mac(4))))
+              .onTap,
+          isNull);
+      // Only that rule moves, and it stays as it ended.
+      await play(tester, 9);
+      final m = machines(tester);
+      expect(m.clockOf(1).age, greaterThan(7));
+      expect(m.clockOf(5).age, lessThan(0));
+      expect(tester.takeException(), isNull);
+      if (pngDir != null) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 400)));
+        await play(tester, 0.5);
+        await shoot(tester, '3d_vivo_${s.key.replaceAll(' ', '_')}');
+      }
+    });
+
+    testWidgets('PNG: Fluxo 3D — ${s.key}', skip: pngDir == null,
+        (tester) async {
+      await realFont(tester);
+      await pump(tester, s.value,
+          nodes: crowded(),
+          rulesHeld: crowdedRules(),
+          dark: s.key.startsWith('phone'));
+      await openMachines(tester);
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 600)));
+      await play(tester, 2);
+      final size = s.key.replaceAll(' ', '_');
+      await shoot(tester, '3d_$size');
+      await play(tester, 2);
+      await shoot(tester, '3d_${size}_gears');
+      await tapDevice(tester, RuleMachineCanvas.causeKey(1, mac(1)));
+      await play(tester, 8.4);
+      await shoot(tester, '3d_${size}_tocado');
+      tester
+          .widget<IconButton>(find.byKey(RuleMachineCanvas.keyFullScreen))
+          .onPressed!();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 500));
+      final viewer = find.descendant(
+          of: find.byType(RuleFlowFullScreen),
+          matching: find.byType(InteractiveViewer));
+      await play(tester, 1);
+      // Down to the last rule: several zones and outputs.
+      final t =
+          tester.widget<InteractiveViewer>(viewer).transformationController!;
+      final lane =
+          tester.getRect(find.byKey(const ValueKey('rule-machine-7')).last);
+      t.value = Matrix4.translationValues(
+              0, tester.getRect(viewer).top - lane.top + 10, 0)
+          .multiplied(t.value);
+      await play(tester, 8.2);
+      await shoot(tester, '3d_cheia_$size');
+    });
+  }
 
   for (final s in sizes.entries) {
     testWidgets('PNG: Fluxo de Regras — ${s.key}', skip: pngDir == null,

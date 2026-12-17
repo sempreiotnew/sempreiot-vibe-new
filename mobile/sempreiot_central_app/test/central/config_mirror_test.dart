@@ -36,6 +36,7 @@ import 'package:sempreiot_central_app/features/central/presentation/screens/syst
 import 'package:sempreiot_central_app/features/central/presentation/widgets/actions_tab.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/editor_gate.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_flow.dart';
+import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_machine.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rule_views.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/rules_tab.dart';
 import 'package:sempreiot_central_app/features/central/presentation/widgets/sensor_limits_tab.dart';
@@ -737,7 +738,7 @@ void main() {
       ];
 
   for (final s in sizes.entries) {
-    testWidgets('a Visualizador sees every tab and changes nothing — ${s.key}',
+    testWidgets('a Visualizador sees the rules and changes nothing — ${s.key}',
         (tester) async {
       final c = await open(tester, s.value, AccessLevel.level1);
       expect(tester.takeException(), isNull);
@@ -759,7 +760,59 @@ void main() {
       expect(find.byKey(RuleFlowCanvas.ruleKey(3)), findsOneWidget);
       expect(tester.takeException(), isNull);
       await close(tester, c);
+    });
 
+    testWidgets(
+        'Fluxo 3D on a user\'s screen: the rules, then what really ran — '
+        '${s.key}', (tester) async {
+      final c = await open(tester, s.value, AccessLevel.level1);
+      tester
+          .widget<InkWell>(find.descendant(
+              of: find.byKey(RulesTab.viewKey(RulesView.fluxo3d)),
+              matching: find.byType(InkWell)))
+          .onTap!();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(RuleMachineCanvas.ruleKey(3)), findsOneWidget);
+      expect(
+          find.byKey(RuleMachineCanvas.causeKey(3, detector)), findsOneWidget);
+      expect(find.byKey(RuleMachineCanvas.outputKey(3, siren)), findsOneWidget);
+
+      // The central reports, over MQTT, that the rule ran.
+      deliverConfig(MirrorConfig(
+        labels: config.labels,
+        rules: config.rules,
+        actions: config.actions,
+        limits: config.limits,
+        runs: [
+          RuleRun(
+              id: 10,
+              at: DateTime.now(),
+              ruleId: 3,
+              what: SafrRuleEventWhat.fired,
+              causeMac: detector,
+              code: SafrEventCode.smokeAlarm,
+              units: const [siren]),
+        ],
+      ));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text('AO VIVO'), findsOneWidget);
+      expect(find.text('Disparou'), findsOneWidget);
+      // The siren said for itself that it sounds (its state, mirrored).
+      expect(find.text('Tocando'), findsOneWidget);
+
+      // Seeing the rule is for everyone; nothing was asked of the central.
+      tester.widget<InkWell>(find.byKey(RuleMachineCanvas.ruleKey(3))).onTap!();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Voltar ao fluxo'), findsOneWidget);
+      expect(asked(), isEmpty);
+      expect(tester.takeException(), isNull);
+      await close(tester, c);
+    });
+
+    testWidgets('a Visualizador sees the other tabs too — ${s.key}',
+        (tester) async {
       for (final tab in [
         SystemConfigScreen.tabZones,
         SystemConfigScreen.tabActions,

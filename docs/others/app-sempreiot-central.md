@@ -136,7 +136,7 @@ CENTRAL:    Splash → MainScreen (locked, _PinOverlay) → Principal (_CentralD
                     SerialLogsScreen ⟶ SafrDetailScreen (also from an event card's sheet)
                     DeviceUpdateScreen ("Atualizar dispositivos", §5 "Atualizar dispositivos")
                     SystemConfigScreen ("Automação", 2026-11-30, phase 4 brief §9.4): four tabs since 2026-12-01
-                      (scrollable on a phone) — Zonas (LabelsBody) · O que acontece (RulesTab: Frases / Mapa / Fluxo de Regras); "?" in the bar → SystemConfigHelpScreen · Ações (ActionsTab) ·
+                      (scrollable on a phone) — Zonas (LabelsBody) · O que acontece (RulesTab: Frases / Mapa / Fluxo de Regras / Fluxo 3D); "?" in the bar → SystemConfigHelpScreen · Ações (ActionsTab) ·
                       Limites dos sensores (SensorLimitsTab: zone defaults + unit overrides, protocol §15; PIN Nível 4 on the first
                       Salvar; status only from LIMIT_TABLE and the units' PENDING_LIMITS) — replaces the "Zonas" item;
                       Endereçamentos stays its own item (LabelsScreen, inline editing, no dialogs).
@@ -603,6 +603,42 @@ devices):
 - **The wheel and the trackpad** (`WheelStop`, `lib/shared/widgets/wheel_stop.dart`): a page inside a pager of
   tabs, or a canvas inside a page, keeps them to itself. On the web the sideways part of a trackpad gesture moved
   the tabs, which snapped back (the screen trembled), and the page scrolled under the rules' canvas.
+
+**2026-12-16 — "Fluxo 3D", on trial beside Fluxo de Regras** (tested with fakes; not run on the Central's tablet):
+
+- **A fourth view of O que acontece** (`RulesView.fluxo3d`, `rule_machine.dart`), after a mockup the product owner
+  approved. **Fluxo de Regras is unchanged**; once the new one is judged on devices one of the two goes. The 3D files
+  are `rule_machine.dart` (canvas and widgets), `rule_machine_layout.dart` (where everything stands, and when each
+  step moves) and `rule_machine_painter.dart`. They share with the first canvas only `RuleFlowStatus` and
+  `ruleDemoColor` (`rule_flow_motion.dart`) and the paused switch. Taking the first canvas away keeps those two and
+  `RuleFlowStats` (the counters of Zonas, in `rule_flow.dart`).
+- **One machine per rule:** who triggers on trays (one per zone, at most 4, the rest share the last), two gears with a
+  window per condition, a button per output, and that output's devices on a tray. A tray draws 3 devices; **"+N"**
+  opens a sheet with every device of that tray only (by zone when the tray holds several). Who is running or searched for is never behind "+N". Left to right; top to bottom
+  on an upright phone. There is no tree picture.
+- **Demonstration:** every rule in sight plays, over and over, beginning 0.4 s apart; a rule's devices take turns. A
+  rule out of sight does not move. "Pausar" stops all. Never red: its colour is `ruleDemoColor`. **A slow device asks
+  for less** (`watchFrames`): each time a third of 60 frames takes more than half a step to make, first 20 steps a
+  second instead of 30, then half as many rules at once (at least one; they take turns), then 10 steps a second,
+  until the canvas is closed.
+- **A tapped device plays the rule it was tapped in, once** (2026-12-16, asked by the product owner): that rule alone
+  runs from it for about 15 s — never the other rules the device is in (confusing, and slow on a weak device) — the
+  others step back, and then every rule goes on as before. In a rule that is off, a notice says nothing would happen. Tapped again, "Parar" or a tap beside it lets go early. Also from the "+N" list, and while paused.
+- **In that run only, an alarm that is not real is drawn** as Rede draws one (`DeviceAlarmSimulation` in
+  `device_avatar.dart`: the ALARME badge, red lights, waves, red rings, and the LED by `ledBaseLook`): who triggers a
+  fire rule blinks red slowly; the sirens the rule reaches blink fast while they sound. A siren shakes in its action's
+  pattern (temporal-3, continuous, a beep; a beep is no alarm, "sem som" is nothing). "Por um tempo" falls silent when
+  the ring runs out, "enquanto durar" when the cause is over. Each wears **"Simulação"**. This is the one written
+  exception to "the LED on screen is the device's LED". Never while anything real goes on, never on a unit that is not
+  heard or is really in alarm; a battery unit's LED stays dark (its firmware lights no alarm LED); a limit rule puts
+  no detector in alarm.
+- **Ao vivo** is the same data as the first canvas (`ruleLiveProvider`): the path is blue, amber when the rule did not
+  fire; red is only a device's LED, its picture in alarm, and the words of what was reported. The time that runs out
+  round a button is drawn in the demonstration only (the app is not told how much is left).
+- **On a phone or the web** it is the same widget over the mirror (`docs/cloud/central-mirror.md` §4.8): nothing new
+  on the wire.
+- **Cost:** each rule has its own clock, so only the rules that move are painted; about 30 steps a second; no `Path` and
+  no blur in what is painted each frame (they leak on the web).
 
 **2026-12-14 — the sending sheet, the date of a confirmation, "Fluxo de Regras"** (tested with fakes; not run
 against a board):

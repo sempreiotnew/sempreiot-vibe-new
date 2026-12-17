@@ -207,22 +207,26 @@ class LedTimeline {
     return _base(base, now);
   }
 
-  LedLook _base(LedBase base, DateTime now) {
-    final phaseMs = now.difference(_baseEpoch).inMilliseconds;
-    final flashOn = phaseMs % ledSlowPeriodMs < ledSlowOnMs;
-    // `pattern_to_rgb`: on = (phase / BLINK_HALF_TICKS) & 1 == 0.
-    final blinkOn = (phaseMs ~/ ledBlinkHalfMs).isEven;
-    return switch (base) {
-      LedBase.off => LedLook.dark,
-      LedBase.redBlink => blinkOn ? const LedLook(LedColor.red) : LedLook.dark,
-      // `pattern_to_rgb`: on = (phase / SOUND_HALF_TICKS) & 1 == 0.
-      LedBase.redFastBlink => (phaseMs ~/ ledSoundHalfMs).isEven
-          ? const LedLook(LedColor.red)
-          : LedLook.dark,
-      LedBase.greenFlash =>
-        flashOn ? const LedLook(LedColor.green) : LedLook.dark,
-      LedBase.magentaFlash =>
-        flashOn ? const LedLook(LedColor.magenta) : LedLook.dark,
-    };
-  }
+  LedLook _base(LedBase base, DateTime now) =>
+      ledBaseLook(base, now.difference(_baseEpoch).inMilliseconds);
+}
+
+/// The steady pattern [base], [phaseMs] into it (`pattern_to_rgb`). Also
+/// what the simulation of "Fluxo 3D" shows for an alarm that is not real.
+LedLook ledBaseLook(LedBase base, int phaseMs) {
+  final flashOn = phaseMs % ledSlowPeriodMs < ledSlowOnMs;
+  // `pattern_to_rgb`: on = (phase / BLINK_HALF_TICKS) & 1 == 0.
+  final blinkOn = (phaseMs ~/ ledBlinkHalfMs).isEven;
+  return switch (base) {
+    LedBase.off => LedLook.dark,
+    LedBase.redBlink => blinkOn ? const LedLook(LedColor.red) : LedLook.dark,
+    // `pattern_to_rgb`: on = (phase / SOUND_HALF_TICKS) & 1 == 0.
+    LedBase.redFastBlink => (phaseMs ~/ ledSoundHalfMs).isEven
+        ? const LedLook(LedColor.red)
+        : LedLook.dark,
+    LedBase.greenFlash =>
+      flashOn ? const LedLook(LedColor.green) : LedLook.dark,
+    LedBase.magentaFlash =>
+      flashOn ? const LedLook(LedColor.magenta) : LedLook.dark,
+  };
 }

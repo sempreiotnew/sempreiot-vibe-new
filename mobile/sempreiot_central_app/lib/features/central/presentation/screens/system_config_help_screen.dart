@@ -180,6 +180,20 @@ class SystemConfigHelpScreen extends ConsumerWidget {
                         'informaram.',
                   ),
                   _Item(
+                    icon: Icons.settings_rounded,
+                    color: context.textSecondary,
+                    title: 'Fluxo 3D',
+                    text: 'As mesmas regras como máquinas, em avaliação ao '
+                        'lado do Fluxo de Regras. Toque na máquina para abrir '
+                        'a regra e em "+N" para ver todos os dispositivos '
+                        'daquele grupo. Na demonstração, as regras na tela '
+                        'se movem juntas e nada é enviado. Toque em um '
+                        'dispositivo para ver o que ele causaria: o alarme '
+                        'aparece com a palavra "Simulação". Sem essa '
+                        'palavra, vermelho é só o que um dispositivo ou a '
+                        'Central informou de verdade.',
+                  ),
+                  _Item(
                     icon: Icons.map_outlined,
                     color: context.textSecondary,
                     title: 'Mapa',

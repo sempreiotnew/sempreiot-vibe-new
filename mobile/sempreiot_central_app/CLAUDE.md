@@ -45,6 +45,9 @@ The LED drawn on a device (avatar, Dispositivo screen, Rede, packets in flight) 
   `test/central/device_led_test.dart` updated and passing. Whenever the app's LED changes, check the
   firmware first: if the firmware does not do it, the app must not show it.
 - Cyan is the only "confirmed" colour. Green is never a confirmation.
+- **One exception** (product owner, 2026-12-16): in "Fluxo 3D" a tapped device shows, once, the alarm that rule would
+  cause (`DeviceAlarmSimulation`), always under the word "Simulação" and never while anything real goes on. It uses
+  the same patterns (`ledBaseLook`). Nothing else may draw a state that is not the device's own.
 - Texts that tell the installer what the LED does (wizard, join screens) follow the same table.
 
 ---

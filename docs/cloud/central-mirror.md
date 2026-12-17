@@ -538,7 +538,7 @@ run of the app, for that one (5 s at most) — "no" is never answered from a lis
 
 ### 4.8 Automação from a phone — as built 2026-12-16
 
-The same Automação screens as on the tablet (Zonas, O que acontece, Ações, Limites dos sensores), on a
+The same Automação screens as on the tablet (Zonas, O que acontece with both its canvases, Ações, Limites dos sensores), on a
 phone and on the web. **Every user with access sees them; only an Administrador (Nível 4) or the Master
 changes anything.** Tested in the app's suite (phone and tablet joined by a fake broker); **not run on
 devices yet**. Firmware unchanged, AWS unchanged.
